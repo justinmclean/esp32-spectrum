@@ -4,6 +4,10 @@ A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from 1831
 with a trace and a scrolling waterfall. No browser or computer needed. It only receives: it
 transmits nothing and decodes nothing.
 
+![The presets, and the page that picks them](docs/spectrum.png)
+
+![Mobile bands around Hobart, 1831 to 2660 MHz](docs/bands.png)
+
 ## How it works
 
 - **The radio.** It puts the ESP32-S3's own Wi-Fi receiver to work as a general one, using the
@@ -35,9 +39,6 @@ Needs [PlatformIO](https://platformio.org). From `firmware/`:
 ```bash
 pio run -t upload
 ```
-
-That replaces everything on the board. To keep a launcher such as Jukebox, write
-`.pio/build/m5stack-cores3/firmware.bin` to one of its slots instead.
 
 Over serial, `tune 2450`, `hold`, `presets` and `log` do what they say, and `shot` sends the
 screen to `tools/screenshot.py`.
