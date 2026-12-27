@@ -6,7 +6,7 @@ receives and shows how strong signals are.
 
 ![The presets, and the page that picks them](docs/spectrum.png)
 
-![Mobile bands 3, 1 and 7 around Hobart](docs/bands.png)
+![Mobile bands 3, 1 and 7](docs/bands.png)
 
 ## How it works
 
