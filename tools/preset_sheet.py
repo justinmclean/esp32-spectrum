@@ -4,7 +4,9 @@
     python3 tools/preset_sheet.py /dev/cu.usbmodem101 docs/spectrum.png
 
 Reads the presets from firmware/src/view.h. Bluetooth is taken with Hold on, as its bursts are
-too short to catch otherwise.
+too short to catch otherwise. Given frequencies instead, it takes just those, for docs/bands.png:
+
+    python3 tools/preset_sheet.py /dev/cu.usbmodem101 docs/bands.png 1831 1845 1870 2120 2140 2160 2640 2660 2680
 """
 import os
 import re
@@ -46,6 +48,8 @@ def main():
     port, out = sys.argv[1], sys.argv[2]
     view = open(os.path.join(os.path.dirname(__file__), "..", "firmware", "src", "view.h")).read()
     presets = re.findall(r'\{(\d+), "([^"]+)"\}', view.split("PRESETS[]")[1].split("};")[0])
+    if sys.argv[3:]:
+        presets = [(mhz, "") for mhz in sys.argv[3:]]
     s = serial.Serial(port, 115200, timeout=1)
     time.sleep(2)
     s.read(1000000)
@@ -58,9 +62,10 @@ def main():
             send(s, "hold", 0.5)
         else:
             shots.append(shot(s))
-    send(s, "presets", 1.5)
-    shots.append(shot(s))
-    send(s, "presets", 0.5)
+    if not sys.argv[3:]:
+        send(s, "presets", 1.5)
+        shots.append(shot(s))
+        send(s, "presets", 0.5)
 
     cols = 3
     rows_n = (len(shots) + cols - 1) // cols
