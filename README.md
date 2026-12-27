@@ -1,8 +1,8 @@
 # ESP32 Spectrum
 
-A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from 1831 to about
-2750 MHz (ESP-SDR's measured limit for the S3), with a trace and a scrolling waterfall. No
-browser or computer needed. It only receives and shows how strong signals are.
+A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from about
+1.8 to 2.7 GHz, with a trace and a scrolling waterfall. No browser or computer needed. It only
+receives and shows how strong signals are.
 
 ![The presets, and the page that picks them](docs/spectrum.png)
 

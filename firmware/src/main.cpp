@@ -1,5 +1,5 @@
 // Radio spectrum viewer on the M5Stack CoreS3 / CoreS3 SE: 24 MHz of live spectrum anywhere
-// from 1831 to about 2750 MHz, as a trace and a scrolling waterfall. Receive only.
+// from about 1.8 to 2.7 GHz, as a trace and a scrolling waterfall. Receive only.
 //
 // Each update is a snapshot: capture 0.4 ms at 40 MS/s, stop, average the FFTs, draw, repeat.
 // The screen is idle while the radio listens, as its SPI traffic is loud. Nothing is decoded.
