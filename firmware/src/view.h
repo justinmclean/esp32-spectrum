@@ -7,8 +7,8 @@
 #include "spectrum.h"
 
 static const Preset PRESETS[] = {
-  {1845, "Band 3 tower"}, {1855, "Band 3 traffic"}, {2140, "Band 1 tower"}, {2437, "Wi-Fi ch 6"},
-  {2450, "Microwave oven"}, {2480, "Bluetooth"}, {2625, "Starlink try"}, {2650, "Band 7 tower"},
+  {1845, "Band 3 lower"}, {1860, "Band 3 upper"}, {2140, "Band 1 tower"}, {2437, "Wi-Fi ch 6"},
+  {2450, "Microwave oven"}, {2480, "Bluetooth"}, {2625, "Starlink try"}, {2660, "Band 7 tower"},
 };
 static const int PRESET_COUNT = sizeof PRESETS / sizeof PRESETS[0];
 
