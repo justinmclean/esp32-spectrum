@@ -4,25 +4,29 @@
 #include <M5GFX.h>
 
 enum { SCREEN_W = 320, SCREEN_H = 240, TRACE_POINTS = SCREEN_W };
-enum Button { PREVIOUS, DOWN, UP, NEXT, HOLD, BUTTONS, NONE = BUTTONS, TITLE };
+// Where the trace starts, and the waterfall, which is a sprite of its own, SCREEN_W x FALL_H.
+enum { TRACE_Y = 26, FALL_Y = 118, FALL_H = 84 };
+enum Button { OUT, DOWN, UP, HOLD, CLEAN, BUTTONS, NONE = BUTTONS, TITLE, TRACE };
+enum { PRESET_NONE = -1, PRESET_CITY = -2 };
 
 struct Preset { unsigned mhz; const char *label; };
 
 static const float VIEW_MHZ = 24;   // about what the receive filter passes
 
 struct View {
-  unsigned mhz;
+  float middle, span;               // MHz across the screen: 24, 12, 6 or 3
   const char *label;                // "" away from a preset
   const float *level;               // dB above the noise floor, one per column
   const float *peak;                // the same with peak hold on, else NULL
+  bool raw;                         // showing the board's noise lines
 };
 
 void screenBegin(LovyanGFX &g);
-void screenClearWaterfall(LovyanGFX &g);
-void screenAddRow(LovyanGFX &g, const float *level);   // one new row on the waterfall
-void screenDraw(LovyanGFX &g, const View &v);          // all but the waterfall
-Button screenButtonAt(int x, int y);                   // TITLE is the top line
+void screenClearWaterfall(LovyanGFX &fall);
+void screenAddRow(LovyanGFX &fall, const float *level);   // one new row on the waterfall
+void screenDraw(LovyanGFX &g, const View &v);             // all but the waterfall
+Button screenButtonAt(int x, int y);                      // TITLE is the top line, TRACE the picture
 
-// The page of presets, up to 10, with the tuned one lit.
-void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned mhz);
-int screenPresetAt(int x, int y, int count);           // -1 away from them all
+// The page of presets, up to 8, with the tuned one lit, and the city underneath.
+void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned mhz, const char *city);
+int screenPresetAt(int x, int y, int count);              // PRESET_CITY, or PRESET_NONE away from them all

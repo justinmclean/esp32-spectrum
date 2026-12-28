@@ -1,8 +1,9 @@
 # ESP32 Spectrum
 
 A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from about
-1.8 to 2.7 GHz, with a trace and a scrolling waterfall. No browser or computer needed. It only
-receives and shows how strong signals are.
+1.8 to 2.7 GHz, with a trace and a scrolling waterfall. It zooms in to 3 MHz, hides the board's
+own noise, and says what a peak probably is when you tap it. No browser or computer needed. It
+only receives and shows how strong signals are.
 
 ![The presets, and the page that picks them](docs/spectrum.png)
 
@@ -13,9 +14,21 @@ receives and shows how strong signals are.
 - **The radio.** It puts the ESP32-S3's own Wi-Fi receiver to work as a general one, using the
   method from [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) at commit `3ab3b65`. Each
   snapshot is 0.4 ms at 40 million samples a second.
-- **The picture.** Snapshot, 512-point FFTs, draw, repeat, about 14 times a second. The screen
-  stays idle during a snapshot. Heights are relative to the noise, and
-  a grid line is 10 dB: the levels are not calibrated.
+- **The picture.** Snapshot, FFTs, draw, repeat, about 12 to 13 times a second. The screen stays idle
+  during a snapshot. The gain is fixed. Heights are relative to the noise, and a grid line is
+  10 dB: the levels are not calibrated.
+- **Zoom.** 24, 12, 6 or 3 MHz across the screen. Zoomed in, the FFTs are longer (1024 or 2048
+  points, about 20 kHz a step at 2048), so there is more real detail, not just a bigger picture.
+  At 6 and 3 MHz it tunes 5 MHz to one side, to keep the receiver's own spike out of the view.
+- **The board's noise.** The board makes thin lines that never change, mostly at multiples of 40
+  MHz (its crystal) and 48 MHz (probably its USB clock). It learns them over a few seconds and
+  takes them out of the picture, leaving a small orange tick at the top where each one was. Raw
+  shows them again. It starts learning again when the zoom changes the FFT length.
+- **Naming a peak.** Tap a peak and it watches that spot for 40 snapshots, about 3 seconds, then
+  says what it probably is: a carrier's tower, a phone, DECT, Wi-Fi, Bluetooth, the board's own
+  noise and so on. It goes by the frequency, how wide the signal is and how often it's there, and
+  which carrier holds which frequencies in the chosen city. The names are best guesses, not
+  identifications: nothing is decoded.
 - **Not everything shows.** It listens about half a percent of the time, so short bursts
   such as Bluetooth come and go. Hold keeps the peaks.
 
@@ -24,12 +37,17 @@ receives and shows how strong signals are.
 | Touch | Does |
 | --- | --- |
 | Top line | Opens the page of presets |
-| < Preset, Preset > | Steps through the presets |
-| -5 MHz, +5 MHz | Moves the frequency |
+| Tap on the picture | Names the peak there. Tap again to close the answer |
+| Double tap or long press | Zooms in there |
+| Out | Zooms out a step |
+| - and + | Moves by a quarter of the screen: 6 MHz at full width |
 | Hold | Keeps the peaks, in yellow |
+| Clean | Switches to Raw, which shows the board's noise lines |
 
 Presets: 1845 and 1860 (band 3 mobile), 2140 (band 1), 2437 (Wi-Fi channel 6), 2450 (microwave
-ovens), 2480 (Bluetooth), 2625 (a try for Starlink) and 2660 (band 7).
+ovens), 2480 (Bluetooth), 2625 (a try for Starlink) and 2660 (band 7). Under them is the city,
+for naming towers: tap it for the next one. It starts at Sydney/Melbourne, as Tower Compare does,
+and the others are Brisbane, Perth/Adelaide, Canberra, Darwin and Hobart.
 
 ## Run it
 
@@ -39,8 +57,11 @@ Needs [PlatformIO](https://platformio.org). From `firmware/`:
 pio run -t upload
 ```
 
-Over serial, `tune 2450`, `hold`, `presets` and `log` do what they say, and `shot` sends the
-screen to `tools/screenshot.py`.
+Over serial, `tune 2450`, `zoom 1872` (in, there), `out`, `up`, `down`, `name 1870` (as a tap
+there), `raw`, `city`, `hold`, `presets`, `gain 40` or `gain auto`, and `log` do what they say, and
+`shot` sends the screen to `tools/screenshot.py`.
+
+The tests in `test/` run on a computer. The command is at the top of the file.
 
 ## ESP-IDF version
 

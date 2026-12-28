@@ -3,9 +3,9 @@
 #include <cmath>
 #include <cstdio>
 
-static const int TOP_H = 24, TRACE_Y = 26, TRACE_H = 78, TICKS_Y = TRACE_Y + TRACE_H, TICKS_H = 14,
-                 FALL_Y = TICKS_Y + TICKS_H, FALL_H = 84, ROW = 2, BUTTON_Y = FALL_Y + FALL_H + 2,
-                 BUTTON_W = SCREEN_W / BUTTONS;
+static const int TOP_H = 24, TRACE_H = 78, TICKS_Y = TRACE_Y + TRACE_H, TICKS_H = 14, ROW = 2,
+                 BUTTON_Y = FALL_Y + FALL_H + 2, BUTTON_W = SCREEN_W / BUTTONS;
+static_assert(FALL_Y == TICKS_Y + TICKS_H, "the waterfall sits under the frequencies");
 static const float BOTTOM_DB = -4, TOP_DB = 36;   // around the noise floor
 
 // The Wi-Fi waterfall's colours (viridis): deep navy through blue and teal to green and yellow.
@@ -25,17 +25,14 @@ static int traceY(float db) {
   return TRACE_Y + TRACE_H - 1 - (int)(v * (TRACE_H - 1));
 }
 
-void screenBegin(LovyanGFX &g) {
-  g.fillScreen(TFT_BLACK);
-  screenClearWaterfall(g);
-}
+void screenBegin(LovyanGFX &g) { g.fillScreen(TFT_BLACK); }
 
-void screenClearWaterfall(LovyanGFX &g) { g.fillRect(0, FALL_Y, SCREEN_W, FALL_H, heat(0)); }
+void screenClearWaterfall(LovyanGFX &fall) { fall.fillRect(0, 0, SCREEN_W, FALL_H, heat(0)); }
 
-void screenAddRow(LovyanGFX &g, const float *level) {
-  g.setScrollRect(0, FALL_Y, SCREEN_W, FALL_H);
-  g.scroll(0, ROW);                         // older rows move down
-  for (int x = 0; x < SCREEN_W; x++) g.drawFastVLine(x, FALL_Y, ROW, heat(level[x]));
+void screenAddRow(LovyanGFX &fall, const float *level) {
+  fall.setScrollRect(0, 0, SCREEN_W, FALL_H);
+  fall.scroll(0, ROW);                      // older rows move down
+  for (int x = 0; x < SCREEN_W; x++) fall.drawFastVLine(x, 0, ROW, heat(level[x]));
 }
 
 static void drawTop(LovyanGFX &g, const View &v) {
@@ -44,12 +41,14 @@ static void drawTop(LovyanGFX &g, const View &v) {
   g.setTextColor(TFT_WHITE, TFT_NAVY);
   g.setFont(&fonts::FreeSansBold9pt7b);
   g.setTextDatum(middle_left);
-  snprintf(s, sizeof s, "%u MHz", v.mhz);
+  if (v.span >= VIEW_MHZ) snprintf(s, sizeof s, "%.0f MHz", v.middle);
+  else snprintf(s, sizeof s, v.span > 4 ? "%.1f MHz" : "%.2f MHz", v.middle);
+  const int right = 6 + g.textWidth(s);
   g.drawString(s, 6, TOP_H / 2);
   g.setFont(&fonts::Font2);
-  snprintf(s, sizeof s, "span %.0f", VIEW_MHZ);
+  snprintf(s, sizeof s, "span %.0f", v.span);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
-  g.drawString(s, 104, TOP_H / 2);
+  g.drawString(s, std::max(104, right + 10), TOP_H / 2);
   g.setTextColor(TFT_WHITE, TFT_NAVY);
   g.setTextDatum(middle_right);
   g.drawString(v.label, SCREEN_W - 22, TOP_H / 2);
@@ -62,12 +61,24 @@ static void drawTrace(LovyanGFX &g, const View &v) {
   for (int db = 0; db < TOP_DB; db += 10) g.drawFastHLine(0, traceY(db), SCREEN_W, grid);
   g.setFont(&fonts::Font0);
   g.setTextDatum(top_center);
-  const float pixels = SCREEN_W / VIEW_MHZ;
-  for (int offset = -10; offset <= 10; offset += 5) {   // the centre, and every 5 MHz
-    int x = SCREEN_W / 2 + lroundf(offset * pixels);
-    g.drawFastVLine(x, TRACE_Y, TRACE_H + 2, grid);
-    g.setTextColor(offset ? TFT_DARKGREY : TFT_WHITE, TFT_BLACK);
-    g.drawNumber(v.mhz + offset, x, TICKS_Y + 4);
+  const float pixels = SCREEN_W / v.span, left = v.middle - v.span / 2;
+  if (v.span >= VIEW_MHZ) {
+    for (int offset = -10; offset <= 10; offset += 5) {   // the centre, and every 5 MHz
+      int x = SCREEN_W / 2 + lroundf(offset * pixels);
+      g.drawFastVLine(x, TRACE_Y, TRACE_H + 2, grid);
+      g.setTextColor(offset ? TFT_DARKGREY : TFT_WHITE, TFT_BLACK);
+      g.drawNumber(lroundf(v.middle) + offset, x, TICKS_Y + 4);
+    }
+  } else {                                              // round frequencies, about every 50 pixels
+    const float step = v.span > 8 ? 2 : v.span > 4 ? 1 : 0.5f;
+    g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    for (float f = ceilf(left / step) * step; f < left + v.span; f += step) {
+      int x = lroundf((f - left) * pixels);
+      char s[12];
+      snprintf(s, sizeof s, step < 1 ? "%.1f" : "%.0f", f);
+      g.drawFastVLine(x, TRACE_Y, TRACE_H + 2, grid);
+      if (x > 14 && x < SCREEN_W - 14) g.drawString(s, x, TICKS_Y + 4);
+    }
   }
   const uint16_t fill = lgfx::color565(16, 60, 74), line = lgfx::color565(94, 201, 98),
                  held = lgfx::color565(253, 231, 37);
@@ -81,15 +92,19 @@ static void drawTrace(LovyanGFX &g, const View &v) {
   for (int x = 1; x < SCREEN_W; x++) g.drawLine(x - 1, traceY(v.peak[x - 1]), x, traceY(v.peak[x]), held);
 }
 
-static void drawButtons(LovyanGFX &g, bool hold) {
-  static const char *const names[BUTTONS] = {"< Preset", "-5 MHz", "+5 MHz", "Preset >", "Hold"};
+static void drawButtons(LovyanGFX &g, const View &v) {
+  char down[24], up[24];
+  const float step = v.span / 4;   // the - and + buttons move a quarter of the screen
+  snprintf(down, sizeof down, step >= 1 ? "-%g MHz" : "-%g", step);
+  snprintf(up, sizeof up, step >= 1 ? "+%g MHz" : "+%g", step);
+  const char *const names[BUTTONS] = {"Out", down, up, "Hold", v.raw ? "Raw" : "Clean"};
   g.setFont(&fonts::Font2);
   g.setTextDatum(middle_center);
   for (int b = 0; b < BUTTONS; b++) {
-    bool lit = b == HOLD && hold;
+    bool lit = b == HOLD && v.peak, dim = b == OUT && v.span >= VIEW_MHZ;
     uint16_t back = lit ? lgfx::color565(253, 231, 37) : TFT_NAVY;
     g.fillRoundRect(b * BUTTON_W + 1, BUTTON_Y, BUTTON_W - 2, SCREEN_H - BUTTON_Y, 4, back);
-    g.setTextColor(lit ? TFT_BLACK : TFT_WHITE, back);
+    g.setTextColor(lit ? TFT_BLACK : dim ? TFT_DARKGREY : TFT_WHITE, back);
     g.drawString(names[b], b * BUTTON_W + BUTTON_W / 2, (BUTTON_Y + SCREEN_H) / 2);
   }
 }
@@ -97,18 +112,19 @@ static void drawButtons(LovyanGFX &g, bool hold) {
 void screenDraw(LovyanGFX &g, const View &v) {
   drawTop(g, v);
   drawTrace(g, v);
-  drawButtons(g, v.peak != nullptr);
+  drawButtons(g, v);
 }
 
 Button screenButtonAt(int x, int y) {
   if (y < TOP_H + 6) return TITLE;          // a little over, as it is a thin strip
-  if (y < BUTTON_Y || x < 0 || x >= SCREEN_W) return NONE;
+  if (x < 0 || x >= SCREEN_W) return NONE;
+  if (y < BUTTON_Y) return TRACE;
   return (Button)(x / BUTTON_W);
 }
 
 static const int LIST_Y = 28, LIST_ROW = 42, LIST_COLUMN = SCREEN_W / 2;
 
-void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned mhz) {
+void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned mhz, const char *city) {
   g.fillScreen(TFT_BLACK);
   g.fillRect(0, 0, SCREEN_W, TOP_H, TFT_NAVY);
   g.setTextColor(TFT_WHITE, TFT_NAVY);
@@ -130,10 +146,22 @@ void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned 
     g.setFont(&fonts::Font2);
     g.drawString(presets[i].label, x + 56, y + LIST_ROW / 2 - 1);
   }
+  // The city, for naming peaks: the whole last row. A tap moves on to the next one.
+  const int y = LIST_Y + (count + 1) / 2 * LIST_ROW;
+  g.fillRoundRect(2, y, SCREEN_W - 4, LIST_ROW - 3, 4, TFT_NAVY);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.setTextDatum(middle_left);
+  g.setFont(&fonts::Font2);
+  g.drawString("City", 8, y + LIST_ROW / 2 - 1);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.drawString(city, 56, y + LIST_ROW / 2 - 1);
 }
 
 int screenPresetAt(int x, int y, int count) {
-  if (y < LIST_Y || x < 0 || x >= SCREEN_W) return -1;
-  int i = (y - LIST_Y) / LIST_ROW * 2 + x / LIST_COLUMN;
-  return i < count ? i : -1;
+  if (y < LIST_Y || x < 0 || x >= SCREEN_W) return PRESET_NONE;
+  const int row = (y - LIST_Y) / LIST_ROW;
+  if (row == (count + 1) / 2) return PRESET_CITY;
+  int i = row * 2 + x / LIST_COLUMN;
+  return i < count ? i : PRESET_NONE;
 }

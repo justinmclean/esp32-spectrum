@@ -1,40 +1,93 @@
 // Radio spectrum viewer on the M5Stack CoreS3 / CoreS3 SE: 24 MHz of live spectrum anywhere
-// from about 1.8 to 2.7 GHz, as a trace and a scrolling waterfall. Receive only.
+// from about 1.8 to 2.7 GHz, as a trace and a scrolling waterfall, zooming in to 3 MHz. Receive only.
 //
 // Each update is a snapshot: capture 0.4 ms at 40 MS/s, stop, average the FFTs, draw, repeat.
 // The screen is idle while the radio listens, as its SPI traffic is loud. Nothing is decoded.
+// The board's own noise lines are learned and taken out, and a tap on a peak says what it
+// probably is.
 //
-// Serial: "tune 2450", "hold", "presets" and "log", and "shot" saves the screen (tools/screenshot.py).
+// Serial: "tune 2450", "zoom 1872" (in, there), "out", "up", "down", "name 1870" (as a tap there),
+// "raw", "city", "hold", "presets", "gain 40" or "gain auto", and "log". "shot" saves the screen
+// (tools/screenshot.py).
 #include <M5Unified.h>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include "driver/usb_serial_jtag.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "labels.h"
+#include "labels_page.h"
 #include "receiver.h"
 #include "screen.h"
 #include "soc/soc.h"
 #include "soc/usb_serial_jtag_reg.h"
 #include "spectrum.h"
 #include "view.h"
+#include "zoom.h"
 
-static const int FFTS = RECEIVER_MAX_SAMPLES / SPECTRUM_BINS;
 static const int SNAPSHOTS_A_ROW = 3;      // the waterfall moves on every third snapshot
+static const unsigned GAIN = 70;           // fixed, so the labeller's idea of an empty band holds
 static const char *TAG = "spectrum";
 
-static M5Canvas canvas(&M5.Display), page(&M5.Display);   // the spectrum, and the presets
-static unsigned mhz = 1845;
-static bool hold, logging, listing, restart = true;
+static M5Canvas canvas(&M5.Display), page(&M5.Display), fall;   // the spectrum, the presets, the waterfall
+static ZoomView zoom;
+static NoiseLines lines;
+static PeakLabeller *labeller;             // about 10 KB, in PSRAM
+static int city = PHONE_SYDNEY_MELBOURNE, gain = GAIN, bins = 512, lastGain;
+static unsigned tuned;
+static bool hold, raw, logging, listing, naming, restart = true, fresh = true;
 static float level[TRACE_POINTS], peak[TRACE_POINTS], row[TRACE_POINTS];
+static int snapshots;                      // towards the next waterfall row
 
 static void clearPeak() { std::fill(peak, peak + TRACE_POINTS, -100.0f); }
 
-static void tune(unsigned to) {
-  if (!receiver_tune(to)) return;
-  mhz = to;
-  restart = true;
+// After any change of view: retune and drop a capture if the frequency moved, start learning the
+// lines again if the FFT size changed, and start the picture afresh.
+static void settle() {
+  if ((unsigned)zoom.tuneMhz() != tuned && receiver_tune(zoom.tuneMhz())) {
+    tuned = zoom.tuneMhz();
+    restart = fresh = true;
+  }
+  if (zoom.fftSize() != bins) {
+    bins = zoom.fftSize();
+    lines.reset();
+    restart = fresh = true;
+  }
+  naming = false;
+  snapshots = 0;
   clearPeak();
-  screenClearWaterfall(canvas);
+  screenClearWaterfall(fall);
+}
+
+static void tune(unsigned to) {
+  zoom.begin(std::clamp(to, RECEIVER_MIN_MHZ, RECEIVER_MAX_MHZ));
+  settle();
+}
+
+static void zoomIn(float mhz) {
+  naming = false;
+  if (zoom.in(mhz)) settle();
+}
+
+static void setGain(int step) {   // -1 for automatic
+  gain = step;
+  if (step < 0) receiver_gain_auto();
+  else receiver_gain_manual(std::min((unsigned)step, receiver_gain_max()));
+  lines.reset();
+}
+
+static void name(float mhz) {
+  labeller->begin(city, mhz);
+  naming = true;
+}
+
+// A short tap names the peak there, or closes the answer. A double tap or a long press zooms in.
+static void tapTrace(int x, bool zoomIt) {
+  if (zoomIt) zoomIn(zoom.mhzAt(x));
+  else if (naming) naming = false;
+  else name(zoom.mhzAt(x));
 }
 
 static void toggleHold() {
@@ -45,38 +98,70 @@ static void toggleHold() {
 static void showPresets(bool on) {
   listing = on;
   if (!on) return;
-  screenDrawPresets(page, PRESETS, PRESET_COUNT, mhz);
+  screenDrawPresets(page, PRESETS, PRESET_COUNT, zoom.span() >= VIEW_MHZ ? tuned : 0, phoneCityName(city));
   page.pushSprite(0, 0);
+}
+
+static void nextCity() {
+  city = (city + 1) % PHONE_CITIES;
+  naming = false;
 }
 
 static void press(Button b) {
   switch (b) {
-    case PREVIOUS: tune(previousPreset(mhz)); break;
-    case NEXT: tune(nextPreset(mhz)); break;
-    case DOWN: tune(stepped(mhz, -5)); break;
-    case UP: tune(stepped(mhz, 5)); break;
+    case OUT: naming = false; if (zoom.out()) settle(); break;
+    case DOWN: zoom.move(-zoom.span() / 4); settle(); break;
+    case UP: zoom.move(zoom.span() / 4); settle(); break;
     case HOLD: toggleHold(); break;
+    case CLEAN: raw = !raw; clearPeak(); break;
     case TITLE: showPresets(true); break;
     default: break;
   }
 }
 
-// One snapshot into level[], in dB above the noise floor. False if the capture failed.
-static bool listen(float *floorDb) {
-  static uint32_t power[SPECTRUM_BINS];
-  static float mean[SPECTRUM_BINS];
+// One snapshot into level[], in dB above the noise floor. -1 if the capture failed, 0 if it was
+// the first after a retune, which is thrown away.
+static int listen(float *floorDb) {
+  static uint32_t power[SPECTRUM_MAX_BINS];
+  static float mean[SPECTRUM_MAX_BINS], db[SPECTRUM_MAX_BINS], cleaned[SPECTRUM_MAX_BINS], column[TRACE_POINTS];
   M5.Display.waitDisplay();
-  const uint32_t *samples = receiver_capture(FFTS * SPECTRUM_BINS, RECEIVER_40_MSPS);
-  if (!samples) return false;
-  std::fill(mean, mean + SPECTRUM_BINS, 0.0f);
-  for (int i = 0; i < FFTS; i++) {
-    spectrum_power(samples + i * SPECTRUM_BINS, restart, power);
-    restart = false;
-    for (unsigned b = 0; b < SPECTRUM_BINS; b++) mean[b] += (float)power[b] / FFTS;
+  const int ffts = RECEIVER_MAX_SAMPLES / bins;
+  const uint32_t *samples = receiver_capture(ffts * bins, RECEIVER_40_MSPS);
+  if (!samples) return -1;
+  lastGain = samples[0] >> 20 & 0xff;
+  if (fresh) {
+    fresh = false;
+    return 0;
   }
-  *floorDb = toColumns(mean, level);
-  for (float &v : level) v -= *floorDb;
-  return true;
+  std::fill(mean, mean + bins, 0.0f);
+  for (int i = 0; i < ffts; i++) {
+    spectrum_power_n(samples + i * bins, bins, restart, power);
+    restart = false;
+    for (int b = 0; b < bins; b++) mean[b] += (float)power[b] / ffts;
+  }
+  for (int b = 0; b < bins; b++) db[b] = spectrum_dbfs(mean[b]);
+  // Bin bins / 2 is the tuned frequency, so the middle of the 40 MHz is half a bin below it.
+  const float centre = tuned - 20.0f / bins;
+  lines.clean(db, cleaned, bins, centre, 40);
+  if (naming && labeller->working()) labeller->add(cleaned, bins, centre, 40, lines);
+  if (raw) {   // as before: drawn straight across the receiver's spike at the tuned frequency
+    const int m = bins / 2;
+    for (int i = -1; i <= 1; i++) db[m + i] = db[m - 2] + (i + 2) / 4.0f * (db[m + 2] - db[m - 2]);
+  }
+  const float *shown = raw ? db : cleaned;
+  zoom.columns(shown, bins, centre, 40, column);
+  *floorDb = noiseFloor(shown, bins);
+  for (int x = 0; x < TRACE_POINTS; x++) level[x] = column[x] - *floorDb;
+  return 1;
+}
+
+static void draw() {
+  screenDraw(canvas, {zoom.middle(), zoom.span(), zoom.span() >= VIEW_MHZ ? presetName(tuned) : "", level,
+                      hold ? peak : nullptr, raw});
+  fall.pushSprite(&canvas, 0, FALL_Y);
+  if (!raw) drawLineTicks(canvas, lines, zoom.left(), zoom.right(), TRACE_Y);
+  if (naming) drawLabel(canvas, *labeller, FALL_Y);
+  canvas.pushSprite(0, 0);
 }
 
 // ---- serial --------------------------------------------------------------------------------
@@ -103,7 +188,16 @@ static void command(const char *line) {
   else if (!strcmp(line, "log")) logging = !logging;
   else if (!strcmp(line, "hold")) toggleHold();
   else if (!strcmp(line, "presets")) showPresets(!listing);
+  else if (!strcmp(line, "out")) press(OUT);
+  else if (!strcmp(line, "up")) press(UP);
+  else if (!strcmp(line, "down")) press(DOWN);
+  else if (!strcmp(line, "raw")) press(CLEAN);
+  else if (!strcmp(line, "city")) nextCity(), showPresets(listing);
+  else if (!strcmp(line, "gain auto")) setGain(-1);
+  else if (!strncmp(line, "gain ", 5)) setGain(atoi(line + 5));
   else if (!strncmp(line, "tune ", 5)) tune(strtoul(line + 5, nullptr, 10));
+  else if (!strncmp(line, "zoom ", 5)) zoomIn(strtof(line + 5, nullptr));
+  else if (!strncmp(line, "name ", 5)) name(strtof(line + 5, nullptr));
 }
 
 static void readSerial() {
@@ -136,51 +230,74 @@ extern "C" void app_main() {
   auto cfg = M5.config();
   cfg.internal_imu = cfg.internal_mic = cfg.internal_spk = false;
   M5.begin(cfg);
-  for (M5Canvas *c : {&canvas, &page}) {
+  for (M5Canvas *c : {&canvas, &page, &fall}) {
     c->setPsram(true);
     c->setColorDepth(16);
-    if (!c->createSprite(SCREEN_W, SCREEN_H)) fail("No memory for the screen");
+    if (!c->createSprite(SCREEN_W, c == &fall ? FALL_H : SCREEN_H)) fail("No memory for the screen");
   }
+  void *room = heap_caps_malloc(sizeof(PeakLabeller), MALLOC_CAP_SPIRAM);
+  if (!room) fail("No memory for naming peaks");
+  labeller = new (room) PeakLabeller;
   screenBegin(canvas);
-  clearPeak();
-  if (!receiver_init(mhz)) fail("The radio did not start");
+  lines.reset();
+  zoom.begin(1845);
+  if (!receiver_init(zoom.tuneMhz())) fail("The radio did not start");
+  tuned = zoom.tuneMhz();
+  settle();
+  setGain(GAIN);
 
-  int snapshots = 0, updates = 0, failures = 0;
+  int updates = 0, failures = 0;
+  bool onTrace = false;                    // the finger went down on the picture
   int64_t since = esp_timer_get_time();
   for (;;) {
     M5.update();
     auto touch = M5.Touch.getDetail();
     if (touch.wasPressed()) {
+      onTrace = false;
       if (listing) {
         int i = screenPresetAt(touch.x, touch.y, PRESET_COUNT);
-        if (i >= 0) tune(PRESETS[i].mhz);
-        showPresets(false);                // a tap anywhere else goes back
-      } else press(screenButtonAt(touch.x, touch.y));
+        if (i == PRESET_CITY) nextCity(), showPresets(true);   // stays on the page
+        else {
+          if (i >= 0) tune(PRESETS[i].mhz);
+          showPresets(false);              // a tap anywhere else goes back
+        }
+      } else {
+        Button b = screenButtonAt(touch.x, touch.y);
+        if (b == TRACE) onTrace = true;
+        else press(b);
+      }
+    } else if (onTrace && touch.wasHold()) {
+      onTrace = false;
+      tapTrace(touch.x, true);
+    } else if (onTrace && touch.wasClicked()) {
+      onTrace = false;
+      tapTrace(touch.x, touch.getClickCount() >= 2);
     }
     readSerial();
 
     float floorDb = 0;
-    if (listen(&floorDb)) {
+    const int64_t started = esp_timer_get_time();
+    const int got = listen(&floorDb);
+    if (got > 0) {
       updates++;
       for (int x = 0; x < TRACE_POINTS; x++) {
         peak[x] = std::max(peak[x], level[x]);
         row[x] = snapshots ? std::max(row[x], level[x]) : level[x];
       }
       if (++snapshots == SNAPSHOTS_A_ROW) {
-        screenAddRow(canvas, row);
+        screenAddRow(fall, row);
         snapshots = 0;
       }
-      if (!listing) {
-        screenDraw(canvas, {mhz, labelFor(mhz), level, hold ? peak : nullptr});
-        canvas.pushSprite(0, 0);
-      }
-    } else failures++;
+      if (!listing) draw();
+    } else if (got < 0) failures++;
+    const int64_t took = esp_timer_get_time() - started;
 
     int64_t now = esp_timer_get_time();
     if (now - since >= 1000000) {
       if (logging)
-        ESP_LOGI(TAG, "%u MHz, %.1f updates a second, %d failed, floor %.1f dBFS, peak %.1f dB", mhz,
-                 updates * 1e6 / (now - since), failures, floorDb, *std::max_element(level, level + TRACE_POINTS));
+        ESP_LOGI(TAG, "%u MHz, span %.0f, FFT %d, %.1f updates a second, last snapshot %lld ms, %d failed, "
+                 "gain %d, floor %.1f dBFS, %d lines", tuned, zoom.span(), bins, updates * 1e6 / (now - since),
+                 took / 1000, failures, lastGain, floorDb, lines.count());
       updates = failures = 0;
       since = now;
     }
