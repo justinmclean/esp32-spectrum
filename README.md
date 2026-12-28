@@ -9,6 +9,8 @@ only receives and shows how strong signals are.
 
 ![Mobile bands 3, 1 and 7](docs/bands.png)
 
+![The board's noise line at 1872 MHz, raw and taken out, zoomed in to 3 MHz, and three peaks named](docs/features.png)
+
 ## How it works
 
 - **The radio.** It puts the ESP32-S3's own Wi-Fi receiver to work as a general one, using the
@@ -16,7 +18,8 @@ only receives and shows how strong signals are.
   snapshot is 0.4 ms at 40 million samples a second.
 - **The picture.** Snapshot, FFTs, draw, repeat, about 12 to 13 times a second. The screen stays idle
   during a snapshot. The gain is fixed. Heights are relative to the noise, and a grid line is
-  10 dB: the levels are not calibrated.
+  10 dB: the levels are not calibrated. It listens about half a percent of the time, so short
+  bursts such as Bluetooth come and go. Hold keeps the peaks.
 - **Zoom.** 24, 12, 6 or 3 MHz across the screen. Zoomed in, the FFTs are longer (1024 or 2048
   points, about 20 kHz a step at 2048), so there is more real detail, not just a bigger picture.
   At 6 and 3 MHz it tunes 5 MHz to one side, to keep the receiver's own spike out of the view.
@@ -29,8 +32,6 @@ only receives and shows how strong signals are.
   noise and so on. It goes by the frequency, how wide the signal is and how often it's there, and
   which carrier holds which frequencies in the chosen city. The names are best guesses, not
   identifications: nothing is decoded.
-- **Not everything shows.** It listens about half a percent of the time, so short bursts
-  such as Bluetooth come and go. Hold keeps the peaks.
 
 ## Using it
 
