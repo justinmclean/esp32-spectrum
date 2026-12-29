@@ -1,5 +1,6 @@
 #include "screen.h"
 #include <algorithm>
+#include "scan.h"
 #include <cmath>
 #include <cstdio>
 
@@ -146,22 +147,110 @@ void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned 
     g.setFont(&fonts::Font2);
     g.drawString(presets[i].label, x + 56, y + LIST_ROW / 2 - 1);
   }
-  // The city, for naming peaks: the whole last row. A tap moves on to the next one.
+  // The last row: the city, for naming peaks (a tap moves on to the next one), and Scan.
   const int y = LIST_Y + (count + 1) / 2 * LIST_ROW;
-  g.fillRoundRect(2, y, SCREEN_W - 4, LIST_ROW - 3, 4, TFT_NAVY);
+  g.fillRoundRect(2, y, LIST_COLUMN - 4, LIST_ROW - 3, 4, TFT_NAVY);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
   g.setTextDatum(middle_left);
   g.setFont(&fonts::Font2);
   g.drawString("City", 8, y + LIST_ROW / 2 - 1);
   g.setTextColor(TFT_WHITE, TFT_NAVY);
   g.setFont(&fonts::FreeSansBold9pt7b);
-  g.drawString(city, 56, y + LIST_ROW / 2 - 1);
+  g.drawString(city, 44, y + LIST_ROW / 2 - 1);
+  g.fillRoundRect(LIST_COLUMN + 2, y, LIST_COLUMN - 4, LIST_ROW - 3, 4, TFT_NAVY);
+  g.drawString("Scan", LIST_COLUMN + 8, y + LIST_ROW / 2 - 1);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.drawString("all 1831-2799", LIST_COLUMN + 60, y + LIST_ROW / 2 - 1);
 }
 
 int screenPresetAt(int x, int y, int count) {
   if (y < LIST_Y || x < 0 || x >= SCREEN_W) return PRESET_NONE;
   const int row = (y - LIST_Y) / LIST_ROW;
-  if (row == (count + 1) / 2) return PRESET_CITY;
+  if (row == (count + 1) / 2) return x < LIST_COLUMN ? PRESET_CITY : PRESET_SCAN;
   int i = row * 2 + x / LIST_COLUMN;
   return i < count ? i : PRESET_NONE;
+}
+
+// ---- the scan page --------------------------------------------------------------------------
+static const int SCAN_ROW = FALL_H / SCAN_ROWS, SCAN_BUTTON_W = SCREEN_W / 2;
+
+void screenDrawScan(LovyanGFX &g, const Scanner &s, const char *city) {
+  char t[64];
+  g.fillScreen(TFT_BLACK);
+  g.fillRect(0, 0, SCREEN_W, TOP_H, TFT_NAVY);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(middle_left);
+  g.drawString("Scan", 6, TOP_H / 2);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  snprintf(t, sizeof t, "sweep %d, block %d of %d", s.sweep() + 1, s.block() + 1, Scanner::BLOCKS);
+  g.drawString(t, 60, TOP_H / 2);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setTextDatum(middle_right);
+  g.drawString(city, SCREEN_W - 6, TOP_H / 2);
+
+  // The whole range, about 3 MHz a column, with a mark under the block it is listening to.
+  const uint16_t grid = lgfx::color565(40, 44, 60), fill = lgfx::color565(16, 60, 74),
+                 line = lgfx::color565(94, 201, 98);
+  for (int db = 0; db < TOP_DB; db += 10) g.drawFastHLine(0, traceY(db), SCREEN_W, grid);
+  g.setFont(&fonts::Font0);
+  g.setTextDatum(top_center);
+  g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  for (int mhz = 1900; mhz <= 2700; mhz += 100) {
+    const int x = s.xAt(mhz);
+    g.drawFastVLine(x, TRACE_Y, TRACE_H + 2, grid);
+    g.drawNumber(mhz, x, TICKS_Y + 4);
+  }
+  const float *c = s.columns();
+  for (int x = 0, last = traceY(c[0]); x < SCREEN_W; x++) {
+    if (c[x] <= -100) continue;
+    const int y = traceY(c[x]);
+    g.drawFastVLine(x, y, TRACE_Y + TRACE_H - y, fill);
+    g.drawFastVLine(x, std::min(y, last), std::abs(y - last) + 1, line);
+    last = y;
+  }
+  const int from = s.xAt(Scanner::LOWEST + s.block() * Scanner::BLOCK), to = s.xAt(Scanner::LOWEST + (s.block() + 1) * Scanner::BLOCK);
+  g.fillRect(from, TICKS_Y, std::max(2, std::min(to, (int)SCREEN_W) - from), 2, TFT_WHITE);
+
+  // The strongest signals found, named.
+  const Found *list;
+  const int n = s.found(&list);
+  g.setFont(&fonts::Font2);
+  if (!n) {
+    g.setTextDatum(middle_center);
+    g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    g.drawString(s.sweep() ? "Nothing stands out" : "Listening across the range...", SCREEN_W / 2, FALL_Y + FALL_H / 2);
+  }
+  for (int i = 0; i < std::min(n, (int)SCAN_ROWS); i++) {
+    const Found &f = list[i];
+    const int y = FALL_Y + i * SCAN_ROW + SCAN_ROW / 2;
+    g.setTextDatum(middle_left);
+    g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    if (f.to - f.from >= 3) snprintf(t, sizeof t, "%.0f-%.0f", f.from, f.to);
+    else snprintf(t, sizeof t, "%.1f", (f.from + f.to) / 2);
+    g.drawString(t, 4, y);
+    g.setTextColor(TFT_WHITE, TFT_BLACK);
+    g.drawString(f.label.title, 80, y);
+    g.setTextDatum(middle_right);
+    g.setTextColor(f.sweep == s.sweep() ? TFT_WHITE : TFT_DARKGREY, TFT_BLACK);
+    snprintf(t, sizeof t, "+%.0f dB", f.db);
+    g.drawString(t, SCREEN_W - 4, y);
+  }
+
+  g.setTextDatum(middle_center);
+  const char *const names[2] = {"Back", "Start again"};
+  for (int b = 0; b < 2; b++) {
+    g.fillRoundRect(b * SCAN_BUTTON_W + 1, BUTTON_Y, SCAN_BUTTON_W - 2, SCREEN_H - BUTTON_Y, 4, TFT_NAVY);
+    g.setTextColor(TFT_WHITE, TFT_NAVY);
+    g.drawString(names[b], b * SCAN_BUTTON_W + SCAN_BUTTON_W / 2, (BUTTON_Y + SCREEN_H) / 2);
+  }
+}
+
+int screenScanAt(int x, int y) {
+  if (x < 0 || x >= SCREEN_W || y < TOP_H) return SCAN_NONE;
+  if (y >= BUTTON_Y) return x < SCAN_BUTTON_W ? SCAN_BACK : SCAN_RESTART;
+  if (y < FALL_Y) return SCAN_PICTURE;
+  return std::min((y - FALL_Y) / SCAN_ROW, (int)SCAN_ROWS - 1);
 }

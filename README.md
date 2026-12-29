@@ -2,7 +2,7 @@
 
 A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from about
 1.8 to 2.7 GHz, with a trace and a scrolling waterfall. It zooms in to 3 MHz, hides the board's
-own noise, and says what a peak probably is when you tap it. No browser or computer needed. It
+own noise, says what a peak probably is when you tap it, and can scan the whole range. No browser or computer needed. It
 only receives and shows how strong signals are.
 
 ![The presets, and the page that picks them](docs/spectrum.png)
@@ -31,6 +31,12 @@ only receives and shows how strong signals are.
   noise and so on. It goes by the frequency, how wide the signal is and how often it's there, and
   which carrier holds which frequencies in the chosen city. The names are best guesses, not
   identifications: nothing is decoded.
+- **Scan.** Sweeps 1831 to 2799 MHz in 41 blocks of 24 MHz, four short snapshots each, about 7.5
+  seconds a sweep, and draws the whole range at about 3 MHz a column. Under it are the five
+  strongest signals, named the same way, leaving out the board's own lines. A signal not seen for
+  two sweeps drops off the list, and one missed in the latest sweep is greyed. Wi-Fi comes in
+  pieces, as a snapshot catches only part of it, so pieces in the 2.4 GHz band are joined up to the
+  width of one channel. Tap the picture or a signal to look at it in the spectrum.
 
 ## Using it
 
@@ -46,7 +52,7 @@ only receives and shows how strong signals are.
 
 Presets: 1845 and 1860 (band 3 mobile), 2140 (band 1), 2437 (Wi-Fi channel 6), 2450 (microwave
 ovens), 2480 (Bluetooth), 2625 (a try for Starlink) and 2660 (band 7). Under them is the city,
-for naming towers: tap it for the next one. It starts at Sydney/Melbourne, as Tower Compare does,
+for naming towers (tap it for the next one), and Scan. It starts at Sydney/Melbourne, as Tower Compare does,
 and the others are Brisbane, Perth/Adelaide, Canberra, Darwin and Hobart.
 
 ## Run it
@@ -58,10 +64,10 @@ pio run -t upload
 ```
 
 Over serial, `tune 2450`, `zoom 1872` (in, there), `out`, `up`, `down`, `name 1870` (as a tap
-there), `raw`, `city`, `hold`, `presets`, `gain 40` or `gain auto`, and `log` do what they say, and
-`shot` sends the screen to `tools/screenshot.py`.
+there), `raw`, `city`, `hold`, `presets`, `scan`, `gain 40` or `gain auto`, and `log` do what they
+say, and `shot` sends the screen to `tools/screenshot.py`.
 
-The tests in `test/` run on a computer. The command is at the top of the file.
+The tests in `test/` run on a computer. The command for each is at the top of the file.
 
 ## ESP-IDF version
 

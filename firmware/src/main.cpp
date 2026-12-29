@@ -6,9 +6,11 @@
 // The board's own noise lines are learned and taken out, and a tap on a peak says what it
 // probably is.
 //
+// Scan sweeps the whole range in 24 MHz blocks and lists what stands out.
+//
 // Serial: "tune 2450", "zoom 1872" (in, there), "out", "up", "down", "name 1870" (as a tap there),
-// "raw", "city", "hold", "presets", "gain 40" or "gain auto", and "log". "shot" saves the screen
-// (tools/screenshot.py).
+// "raw", "city", "hold", "presets", "scan", "gain 40" or "gain auto", and "log". "shot" saves the
+// screen (tools/screenshot.py).
 #include <M5Unified.h>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +22,7 @@
 #include "labels.h"
 #include "labels_page.h"
 #include "receiver.h"
+#include "scan.h"
 #include "screen.h"
 #include "soc/soc.h"
 #include "soc/usb_serial_jtag_reg.h"
@@ -28,6 +31,7 @@
 #include "zoom.h"
 
 static const int SNAPSHOTS_A_ROW = 3;      // the waterfall moves on every third snapshot
+static const int SCAN_FFTS = 16;           // a shorter snapshot while scanning: 0.2 ms
 static const unsigned GAIN = 70;           // fixed, so the labeller's idea of an empty band holds
 static const char *TAG = "spectrum";
 
@@ -35,9 +39,10 @@ static M5Canvas canvas(&M5.Display), page(&M5.Display), fall;   // the spectrum,
 static ZoomView zoom;
 static NoiseLines lines;
 static PeakLabeller *labeller;             // about 10 KB, in PSRAM
+static Scanner scanner;
 static int city = PHONE_SYDNEY_MELBOURNE, gain = GAIN, bins = 512, lastGain;
 static unsigned tuned;
-static bool hold, raw, logging, listing, naming, restart = true, fresh = true;
+static bool hold, raw, logging, listing, naming, scanning, restart = true, fresh = true;
 static float level[TRACE_POINTS], peak[TRACE_POINTS], row[TRACE_POINTS];
 static int snapshots;                      // towards the next waterfall row
 
@@ -105,6 +110,59 @@ static void showPresets(bool on) {
 static void nextCity() {
   city = (city + 1) % PHONE_CITIES;
   naming = false;
+  scanner.setCity(city);
+}
+
+static void drawScan() {
+  screenDrawScan(canvas, scanner, phoneCityName(city));
+  canvas.pushSprite(0, 0);
+}
+
+static void startScan() {
+  listing = false;
+  scanning = true;
+  scanner.begin(city);
+  drawScan();
+}
+
+// Back to the spectrum: where it was, or at mhz.
+static void stopScan(unsigned mhz = 0) {
+  scanning = false;
+  if (mhz) zoom.begin(std::clamp(mhz, RECEIVER_MIN_MHZ, RECEIVER_MAX_MHZ));
+  settle();
+}
+
+// One snapshot of the sweep. The page is drawn once per block, between captures.
+static void scanOnce() {
+  static uint32_t power[SPECTRUM_BINS];
+  static float mean[SPECTRUM_BINS], db[SPECTRUM_BINS];
+  static int64_t sweepStart;
+  if ((unsigned)scanner.tuneMhz() != tuned && receiver_tune(scanner.tuneMhz())) {
+    tuned = scanner.tuneMhz();
+    restart = fresh = true;
+  }
+  M5.Display.waitDisplay();
+  const uint32_t *samples = receiver_capture(SCAN_FFTS * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  if (!samples) return;
+  if (fresh) {
+    fresh = false;
+    return;
+  }
+  std::fill(mean, mean + SPECTRUM_BINS, 0.0f);
+  for (int i = 0; i < SCAN_FFTS; i++) {
+    spectrum_power_n(samples + i * SPECTRUM_BINS, SPECTRUM_BINS, restart, power);
+    restart = false;
+    for (unsigned b = 0; b < SPECTRUM_BINS; b++) mean[b] += (float)power[b] / SCAN_FFTS;
+  }
+  for (unsigned b = 0; b < SPECTRUM_BINS; b++) db[b] = spectrum_dbfs(mean[b]);
+  const int sweep = scanner.sweep();
+  if (!scanner.add(db, SPECTRUM_BINS, tuned - 20.0f / SPECTRUM_BINS, 40)) return;
+  if (scanner.sweep() != sweep) {
+    const int64_t now = esp_timer_get_time();
+    if (logging && sweepStart) ESP_LOGI(TAG, "scan: sweep %d took %lld ms", sweep + 1, (now - sweepStart) / 1000);
+    sweepStart = now;
+  }
+  drawScan();
 }
 
 static void press(Button b) {
@@ -192,7 +250,14 @@ static void command(const char *line) {
   else if (!strcmp(line, "up")) press(UP);
   else if (!strcmp(line, "down")) press(DOWN);
   else if (!strcmp(line, "raw")) press(CLEAN);
-  else if (!strcmp(line, "city")) nextCity(), showPresets(listing);
+  else if (!strcmp(line, "city")) {
+    nextCity();
+    showPresets(listing);
+    if (scanning) drawScan();
+  } else if (!strcmp(line, "scan")) {
+    if (scanning) stopScan();
+    else startScan();
+  }
   else if (!strcmp(line, "gain auto")) setGain(-1);
   else if (!strncmp(line, "gain ", 5)) setGain(atoi(line + 5));
   else if (!strncmp(line, "tune ", 5)) tune(strtoul(line + 5, nullptr, 10));
@@ -254,9 +319,18 @@ extern "C" void app_main() {
     auto touch = M5.Touch.getDetail();
     if (touch.wasPressed()) {
       onTrace = false;
-      if (listing) {
+      if (scanning) {
+        const int i = screenScanAt(touch.x, touch.y);
+        const Found *list;
+        const int n = scanner.found(&list);
+        if (i == SCAN_BACK) stopScan();
+        else if (i == SCAN_RESTART) startScan();
+        else if (i == SCAN_PICTURE) stopScan(lroundf(scanner.mhzAt(touch.x)));
+        else if (i >= 0 && i < n) stopScan(lroundf((list[i].from + list[i].to) / 2));
+      } else if (listing) {
         int i = screenPresetAt(touch.x, touch.y, PRESET_COUNT);
         if (i == PRESET_CITY) nextCity(), showPresets(true);   // stays on the page
+        else if (i == PRESET_SCAN) startScan();
         else {
           if (i >= 0) tune(PRESETS[i].mhz);
           showPresets(false);              // a tap anywhere else goes back
@@ -274,6 +348,11 @@ extern "C" void app_main() {
       tapTrace(touch.x, touch.getClickCount() >= 2);
     }
     readSerial();
+    if (scanning) {
+      scanOnce();
+      vTaskDelay(1);
+      continue;
+    }
 
     float floorDb = 0;
     const int64_t started = esp_timer_get_time();
