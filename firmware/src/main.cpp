@@ -6,10 +6,11 @@
 // The board's own noise lines are learned and taken out, and a tap on a peak says what it
 // probably is.
 //
-// Scan sweeps the whole range in 24 MHz blocks and lists what stands out.
+// Scan sweeps the whole range in 24 MHz blocks and lists what stands out. DECT shows which
+// cordless phone channels are in use.
 //
 // Serial: "tune 2450", "zoom 1872" (in, there), "out", "up", "down", "name 1870" (as a tap there),
-// "raw", "city", "hold", "presets", "scan", "gain 40" or "gain auto", and "log". "shot" saves the
+// "raw", "city", "hold", "presets", "scan", "dect", "gain 40" or "gain auto", and "log". "shot" saves the
 // screen (tools/screenshot.py).
 #include <M5Unified.h>
 #include <cstdlib>
@@ -17,7 +18,10 @@
 #include <new>
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
+#include "rom/ets_sys.h"
 #include "esp_log.h"
+#include "dect.h"
 #include "esp_timer.h"
 #include "labels.h"
 #include "labels_page.h"
@@ -40,9 +44,10 @@ static ZoomView zoom;
 static NoiseLines lines;
 static PeakLabeller *labeller;             // about 10 KB, in PSRAM
 static Scanner scanner;
+static DectActivity dect;
 static int city = PHONE_SYDNEY_MELBOURNE, gain = GAIN, bins = 512, lastGain;
 static unsigned tuned;
-static bool hold, raw, logging, listing, naming, scanning, restart = true, fresh = true;
+static bool hold, raw, logging, listing, naming, scanning, dectOn, restart = true, fresh = true;
 static float level[TRACE_POINTS], peak[TRACE_POINTS], row[TRACE_POINTS];
 static int snapshots;                      // towards the next waterfall row
 
@@ -119,7 +124,7 @@ static void drawScan() {
 }
 
 static void startScan() {
-  listing = false;
+  listing = dectOn = false;
   scanning = true;
   scanner.begin(city);
   drawScan();
@@ -127,9 +132,64 @@ static void startScan() {
 
 // Back to the spectrum: where it was, or at mhz.
 static void stopScan(unsigned mhz = 0) {
-  scanning = false;
+  scanning = dectOn = false;
   if (mhz) zoom.begin(std::clamp(mhz, RECEIVER_MIN_MHZ, RECEIVER_MAX_MHZ));
   settle();
+}
+
+static void drawDect() {
+  screenDrawDect(canvas, dect, esp_timer_get_time() / 1000);
+  canvas.pushSprite(0, 0);
+}
+
+static void startDect() {
+  listing = scanning = false;
+  dectOn = true;
+  dect.begin();
+  drawDect();
+}
+
+// One snapshot of the DECT band: each channel's power in each 12.8 us FFT, as a burst may fill
+// only part of the snapshot. The page is drawn every fourth snapshot, between captures.
+static void dectOnce() {
+  static uint32_t power[SPECTRUM_BINS];
+  static float db[(RECEIVER_MAX_SAMPLES / SPECTRUM_BINS) * DectActivity::CHANNELS];
+  static int snapshots;
+  if (tuned != DectActivity::TUNE_MHZ && receiver_tune(DectActivity::TUNE_MHZ)) {
+    tuned = DectActivity::TUNE_MHZ;
+    restart = fresh = true;
+  }
+  M5.Display.waitDisplay();
+  // Left to itself the loop comes round every 40 ms exactly, so it would only ever look at the same
+  // few moments of DECT's 10 ms frame, and miss a base that sends at any other. A random wait spreads
+  // the snapshots over the whole frame.
+  ets_delay_us(esp_random() % 10000);
+  const int ffts = RECEIVER_MAX_SAMPLES / SPECTRUM_BINS;
+  const uint32_t *samples = receiver_capture(ffts * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  if (!samples) return;
+  if (fresh) {
+    fresh = false;
+    return;
+  }
+  const float step = 40.0f / SPECTRUM_BINS;   // bin b is at tuned + (b - 256) * step
+  for (int f = 0; f < ffts; f++) {
+    spectrum_power_n(samples + f * SPECTRUM_BINS, SPECTRUM_BINS, restart, power);
+    restart = false;
+    for (int ch = 0; ch < DectActivity::CHANNELS; ch++) {
+      const float mid = DectActivity::channelMhz(ch);
+      float sum = 0;
+      int n = 0;
+      for (int b = 0; b < (int)SPECTRUM_BINS; b++) {
+        const float mhz = tuned + (b - (int)SPECTRUM_BINS / 2) * step;
+        if (fabsf(mhz - mid) > DectActivity::WIDTH_MHZ / 2 || fabsf(mhz - tuned) < DectActivity::SPIKE_MHZ) continue;
+        sum += power[b];
+        n++;
+      }
+      db[f * DectActivity::CHANNELS + ch] = spectrum_dbfs(n ? sum / n : 0);
+    }
+  }
+  dect.add(db, ffts, esp_timer_get_time() / 1000);
+  if (++snapshots % 4 == 0) drawDect();
 }
 
 // One snapshot of the sweep. The page is drawn once per block, between captures.
@@ -257,6 +317,9 @@ static void command(const char *line) {
   } else if (!strcmp(line, "scan")) {
     if (scanning) stopScan();
     else startScan();
+  } else if (!strcmp(line, "dect")) {
+    if (dectOn) stopScan();
+    else startDect();
   }
   else if (!strcmp(line, "gain auto")) setGain(-1);
   else if (!strncmp(line, "gain ", 5)) setGain(atoi(line + 5));
@@ -319,7 +382,11 @@ extern "C" void app_main() {
     auto touch = M5.Touch.getDetail();
     if (touch.wasPressed()) {
       onTrace = false;
-      if (scanning) {
+      if (dectOn) {
+        const int i = screenDectAt(touch.x, touch.y);
+        if (i == SCAN_BACK) stopScan();
+        else if (i == SCAN_RESTART) startDect();
+      } else if (scanning) {
         const int i = screenScanAt(touch.x, touch.y);
         const Found *list;
         const int n = scanner.found(&list);
@@ -331,6 +398,7 @@ extern "C" void app_main() {
         int i = screenPresetAt(touch.x, touch.y, PRESET_COUNT);
         if (i == PRESET_CITY) nextCity(), showPresets(true);   // stays on the page
         else if (i == PRESET_SCAN) startScan();
+        else if (i == PRESET_DECT) startDect();
         else {
           if (i >= 0) tune(PRESETS[i].mhz);
           showPresets(false);              // a tap anywhere else goes back
@@ -348,8 +416,9 @@ extern "C" void app_main() {
       tapTrace(touch.x, touch.getClickCount() >= 2);
     }
     readSerial();
-    if (scanning) {
-      scanOnce();
+    if (scanning || dectOn) {
+      if (scanning) scanOnce();
+      else dectOnce();
       vTaskDelay(1);
       continue;
     }

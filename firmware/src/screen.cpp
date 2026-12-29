@@ -1,5 +1,6 @@
 #include "screen.h"
 #include <algorithm>
+#include "dect.h"
 #include "scan.h"
 #include <cmath>
 #include <cstdio>
@@ -123,7 +124,7 @@ Button screenButtonAt(int x, int y) {
   return (Button)(x / BUTTON_W);
 }
 
-static const int LIST_Y = 28, LIST_ROW = 42, LIST_COLUMN = SCREEN_W / 2;
+static const int LIST_Y = 28, LIST_ROW = 35, LIST_COLUMN = SCREEN_W / 2;
 
 void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned mhz, const char *city) {
   g.fillScreen(TFT_BLACK);
@@ -147,8 +148,8 @@ void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned 
     g.setFont(&fonts::Font2);
     g.drawString(presets[i].label, x + 56, y + LIST_ROW / 2 - 1);
   }
-  // The last row: the city, for naming peaks (a tap moves on to the next one), and Scan.
-  const int y = LIST_Y + (count + 1) / 2 * LIST_ROW;
+  // Then the city, for naming peaks (a tap moves on to the next one), Scan, and the DECT page.
+  int y = LIST_Y + (count + 1) / 2 * LIST_ROW;
   g.fillRoundRect(2, y, LIST_COLUMN - 4, LIST_ROW - 3, 4, TFT_NAVY);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
   g.setTextDatum(middle_left);
@@ -162,18 +163,38 @@ void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned 
   g.setFont(&fonts::Font2);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
   g.drawString("all 1831-2799", LIST_COLUMN + 60, y + LIST_ROW / 2 - 1);
+  y += LIST_ROW;
+  g.fillRoundRect(2, y, LIST_COLUMN - 4, LIST_ROW - 3, 4, TFT_NAVY);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.drawString("DECT", 8, y + LIST_ROW / 2 - 1);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.drawString("cordless phones", 60, y + LIST_ROW / 2 - 1);
 }
 
 int screenPresetAt(int x, int y, int count) {
   if (y < LIST_Y || x < 0 || x >= SCREEN_W) return PRESET_NONE;
   const int row = (y - LIST_Y) / LIST_ROW;
   if (row == (count + 1) / 2) return x < LIST_COLUMN ? PRESET_CITY : PRESET_SCAN;
+  if (row == (count + 1) / 2 + 1) return x < LIST_COLUMN ? PRESET_DECT : PRESET_NONE;
   int i = row * 2 + x / LIST_COLUMN;
   return i < count ? i : PRESET_NONE;
 }
 
 // ---- the scan page --------------------------------------------------------------------------
 static const int SCAN_ROW = FALL_H / SCAN_ROWS, SCAN_BUTTON_W = SCREEN_W / 2;
+
+static void drawBackAndRestart(LovyanGFX &g) {
+  g.setFont(&fonts::Font2);
+  g.setTextDatum(middle_center);
+  const char *const names[2] = {"Back", "Start again"};
+  for (int b = 0; b < 2; b++) {
+    g.fillRoundRect(b * SCAN_BUTTON_W + 1, BUTTON_Y, SCAN_BUTTON_W - 2, SCREEN_H - BUTTON_Y, 4, TFT_NAVY);
+    g.setTextColor(TFT_WHITE, TFT_NAVY);
+    g.drawString(names[b], b * SCAN_BUTTON_W + SCAN_BUTTON_W / 2, (BUTTON_Y + SCREEN_H) / 2);
+  }
+}
 
 void screenDrawScan(LovyanGFX &g, const Scanner &s, const char *city) {
   char t[64];
@@ -239,13 +260,7 @@ void screenDrawScan(LovyanGFX &g, const Scanner &s, const char *city) {
     g.drawString(t, SCREEN_W - 4, y);
   }
 
-  g.setTextDatum(middle_center);
-  const char *const names[2] = {"Back", "Start again"};
-  for (int b = 0; b < 2; b++) {
-    g.fillRoundRect(b * SCAN_BUTTON_W + 1, BUTTON_Y, SCAN_BUTTON_W - 2, SCREEN_H - BUTTON_Y, 4, TFT_NAVY);
-    g.setTextColor(TFT_WHITE, TFT_NAVY);
-    g.drawString(names[b], b * SCAN_BUTTON_W + SCAN_BUTTON_W / 2, (BUTTON_Y + SCREEN_H) / 2);
-  }
+  drawBackAndRestart(g);
 }
 
 int screenScanAt(int x, int y) {
@@ -253,4 +268,55 @@ int screenScanAt(int x, int y) {
   if (y >= BUTTON_Y) return x < SCAN_BUTTON_W ? SCAN_BACK : SCAN_RESTART;
   if (y < FALL_Y) return SCAN_PICTURE;
   return std::min((y - FALL_Y) / SCAN_ROW, (int)SCAN_ROWS - 1);
+}
+
+// ---- the DECT page --------------------------------------------------------------------------
+static const int DECT_Y = TOP_H + 4, DECT_ROW = (BUTTON_Y - DECT_Y - 2) / DectActivity::CHANNELS,
+                 BAR_X = 104, BAR_W = 150;
+
+void screenDrawDect(LovyanGFX &g, const DectActivity &d, uint32_t now) {
+  char t[32];
+  g.fillScreen(TFT_BLACK);
+  g.fillRect(0, 0, SCREEN_W, TOP_H, TFT_NAVY);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(middle_left);
+  g.drawString("DECT", 6, TOP_H / 2);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.drawString("1880-1900 MHz", 64, TOP_H / 2);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setTextDatum(middle_right);
+  if (d.learning()) snprintf(t, sizeof t, "Learning the band...");
+  else snprintf(t, sizeof t, "%d channel%s in use", d.channelsInUse(now), d.channelsInUse(now) == 1 ? "" : "s");
+  g.drawString(t, SCREEN_W - 6, TOP_H / 2);
+
+  const uint16_t on = lgfx::color565(94, 201, 98), was = lgfx::color565(70, 76, 96), track = lgfx::color565(24, 28, 44);
+  for (int ch = 0; ch < DectActivity::CHANNELS; ch++) {
+    const int y = DECT_Y + ch * DECT_ROW, mid = y + DECT_ROW / 2;
+    const bool live = d.inUse(ch, now);
+    g.setTextDatum(middle_left);
+    g.setTextColor(live ? TFT_WHITE : TFT_DARKGREY, TFT_BLACK);
+    snprintf(t, sizeof t, "%d", ch);
+    g.drawString(t, 6, mid);
+    snprintf(t, sizeof t, "%.1f", DectActivity::channelMhz(ch));
+    g.drawString(t, 30, mid);
+    g.fillRect(BAR_X, y + 3, BAR_W, DECT_ROW - 6, track);
+    if (d.lastSeen(ch)) {
+      const int w = (int)(std::clamp(d.strength(ch) / 40, 0.0f, 1.0f) * BAR_W);
+      g.fillRect(BAR_X, y + 3, w, DECT_ROW - 6, live ? on : was);
+      const uint32_t ago = (now - d.lastSeen(ch)) / 1000;
+      if (live) snprintf(t, sizeof t, "+%.0f dB", d.strength(ch));
+      else if (ago < 120) snprintf(t, sizeof t, "%u s ago", (unsigned)ago);
+      else snprintf(t, sizeof t, "%u min ago", (unsigned)(ago / 60));
+      g.setTextDatum(middle_right);
+      g.drawString(t, SCREEN_W - 6, mid);
+    }
+  }
+  drawBackAndRestart(g);
+}
+
+int screenDectAt(int x, int y) {
+  if (x < 0 || x >= SCREEN_W || y < BUTTON_Y) return SCAN_NONE;
+  return x < SCAN_BUTTON_W ? SCAN_BACK : SCAN_RESTART;
 }
