@@ -5,11 +5,7 @@ A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from abou
 own noise, says what a peak probably is when you tap it, and can scan the whole range. No browser or computer needed. It
 only receives and shows how strong signals are.
 
-![The presets, and the page that picks them](docs/spectrum.png)
-
-![Mobile bands 3, 1 and 7](docs/bands.png)
-
-![The board's noise line at 1872 MHz, raw and taken out, zoomed in to 3 MHz, and three peaks named](docs/features.png)
+![Band 3 towers, Wi-Fi, a named peak, a 3 MHz zoom, a scan of the whole range and the presets](docs/spectrum.png)
 
 ## How it works
 

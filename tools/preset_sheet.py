@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Make docs/spectrum.png: the screen at every preset, then the page of presets, in a 3 x 3 grid.
+"""Make a sheet of the screen at every preset, then the page of presets, in a 3 x 3 grid.
 
-    python3 tools/preset_sheet.py /dev/cu.usbmodem101 docs/spectrum.png
+    python3 tools/preset_sheet.py /dev/cu.usbmodem101 presets.png
 
 Reads the presets from firmware/src/view.h. Bluetooth is taken with Hold on, as its bursts are
-too short to catch otherwise. Given frequencies instead, it takes just those, for docs/bands.png:
+too short to catch otherwise. Given frequencies instead, it takes just those, for example the mobile bands:
 
-    python3 tools/preset_sheet.py /dev/cu.usbmodem101 docs/bands.png 1831 1845 1870 2120 2140 2160 2640 2660 2680
+    python3 tools/preset_sheet.py /dev/cu.usbmodem101 bands.png 1831 1845 1870 2120 2140 2160 2640 2660 2680
 """
 import os
 import re
