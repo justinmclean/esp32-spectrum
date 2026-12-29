@@ -7,10 +7,10 @@
 // probably is.
 //
 // Scan sweeps the whole range in 24 MHz blocks and lists what stands out. DECT shows which
-// cordless phone channels are in use.
+// cordless phone channels are in use, and Zigbee how busy each Zigbee channel is.
 //
 // Serial: "tune 2450", "zoom 1872" (in, there), "out", "up", "down", "name 1870" (as a tap there),
-// "raw", "city", "hold", "presets", "scan", "dect", "gain 40" or "gain auto", and "log". "shot" saves the
+// "raw", "city", "hold", "presets", "scan", "dect", "zigbee", "gain 40" or "gain auto", and "log". "shot" saves the
 // screen (tools/screenshot.py).
 #include <M5Unified.h>
 #include <cstdlib>
@@ -32,6 +32,8 @@
 #include "soc/usb_serial_jtag_reg.h"
 #include "spectrum.h"
 #include "view.h"
+#include "preamble.h"
+#include "zigbee.h"
 #include "zoom.h"
 
 static const int SNAPSHOTS_A_ROW = 3;      // the waterfall moves on every third snapshot
@@ -45,9 +47,10 @@ static NoiseLines lines;
 static PeakLabeller *labeller;             // about 10 KB, in PSRAM
 static Scanner scanner;
 static DectActivity dect;
+static ZigbeeActivity zigbee;
 static int city = PHONE_SYDNEY_MELBOURNE, gain = GAIN, bins = 512, lastGain;
 static unsigned tuned;
-static bool hold, raw, logging, listing, naming, scanning, dectOn, restart = true, fresh = true;
+static bool hold, raw, logging, listing, naming, scanning, dectOn, zigbeeOn, restart = true, fresh = true;
 static float level[TRACE_POINTS], peak[TRACE_POINTS], row[TRACE_POINTS];
 static int snapshots;                      // towards the next waterfall row
 
@@ -124,7 +127,7 @@ static void drawScan() {
 }
 
 static void startScan() {
-  listing = dectOn = false;
+  listing = dectOn = zigbeeOn = false;
   scanning = true;
   scanner.begin(city);
   drawScan();
@@ -132,7 +135,7 @@ static void startScan() {
 
 // Back to the spectrum: where it was, or at mhz.
 static void stopScan(unsigned mhz = 0) {
-  scanning = dectOn = false;
+  scanning = dectOn = zigbeeOn = false;
   if (mhz) zoom.begin(std::clamp(mhz, RECEIVER_MIN_MHZ, RECEIVER_MAX_MHZ));
   settle();
 }
@@ -143,10 +146,98 @@ static void drawDect() {
 }
 
 static void startDect() {
-  listing = scanning = false;
+  listing = scanning = zigbeeOn = false;
   dectOn = true;
   dect.begin();
   drawDect();
+}
+
+static void drawZigbee() {
+  screenDrawZigbee(canvas, zigbee, esp_timer_get_time() / 1000);
+  canvas.pushSprite(0, 0);
+}
+
+static void startZigbee() {
+  listing = scanning = dectOn = false;
+  zigbeeOn = true;
+  zigbee.begin();
+  drawZigbee();
+}
+
+// One snapshot of a quarter of the Zigbee band: for each FFT, the power in the middle of each of its
+// four channels and in the gaps either side. Four snapshots at each tuning, then on to the next.
+static void zigbeeOnce() {
+  typedef ZigbeeActivity Z;
+  static uint32_t power[SPECTRUM_BINS];
+  static float db[(RECEIVER_MAX_SAMPLES / SPECTRUM_BINS) * Z::PER_TUNE * Z::PARTS];
+  static int8_t part[SPECTRUM_BINS];   // for each bin, k * PARTS + part, or -1
+  static int counts[Z::PER_TUNE * Z::PARTS];
+  static int snapshots, mapped = -1;
+  const int t = snapshots / 4 % Z::TUNES;
+  if (tuned != (unsigned)Z::tuneMhz(t) && receiver_tune(Z::tuneMhz(t))) {
+    tuned = Z::tuneMhz(t);
+    restart = fresh = true;
+  }
+  if (mapped != t) {
+    mapped = t;
+    std::fill(counts, counts + Z::PER_TUNE * Z::PARTS, 0);
+    const float step = 40.0f / SPECTRUM_BINS;   // bin b is at tuned + (b - 256) * step
+    for (int b = 0; b < (int)SPECTRUM_BINS; b++) {
+      const float mhz = Z::tuneMhz(t) + (b - (int)SPECTRUM_BINS / 2) * step;
+      part[b] = -1;
+      if (fabsf(mhz - Z::tuneMhz(t)) < Z::SPIKE_MHZ) continue;
+      for (int k = 0; k < Z::PER_TUNE; k++) {
+        const float mid = Z::channelMhz(t * Z::PER_TUNE + k);
+        int p = -1;
+        if (fabsf(mhz - mid) <= Z::WIDTH_MHZ / 2) p = Z::MIDDLE;
+        else if (fabsf(mhz - (mid - Z::GAP_MHZ)) <= 0.5f) p = Z::BELOW;
+        else if (fabsf(mhz - (mid + Z::GAP_MHZ)) <= 0.5f) p = Z::ABOVE;
+        if (p < 0) continue;
+        part[b] = k * Z::PARTS + p;   // a gap is shared by two channels: the lower one takes it
+        counts[part[b]]++;
+        break;
+      }
+    }
+    // The shared gaps: the gap below channel k + 1 is the gap above channel k.
+    for (int k = 0; k + 1 < Z::PER_TUNE; k++) counts[(k + 1) * Z::PARTS + Z::BELOW] = counts[k * Z::PARTS + Z::ABOVE];
+  }
+  M5.Display.waitDisplay();
+  const int ffts = RECEIVER_MAX_SAMPLES / SPECTRUM_BINS;
+  const uint32_t *samples = receiver_capture(ffts * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  if (!samples) return;
+  if (fresh) {
+    fresh = false;
+    return;
+  }
+  for (int f = 0; f < ffts; f++) {
+    spectrum_power_n(samples + f * SPECTRUM_BINS, SPECTRUM_BINS, restart, power);
+    restart = false;
+    float sum[Z::PER_TUNE * Z::PARTS] = {};
+    for (int b = 0; b < (int)SPECTRUM_BINS; b++)
+      if (part[b] >= 0) sum[part[b]] += power[b];
+    for (int k = 0; k + 1 < Z::PER_TUNE; k++) sum[(k + 1) * Z::PARTS + Z::BELOW] = sum[k * Z::PARTS + Z::ABOVE];
+    float *out = db + f * Z::PER_TUNE * Z::PARTS;
+    for (int j = 0; j < Z::PER_TUNE * Z::PARTS; j++) out[j] = spectrum_dbfs(counts[j] ? sum[j] / counts[j] : 0);
+  }
+  zigbee.add(t, db, ffts);
+
+  // The start of a Zigbee packet on this tuning's channels. A strong packet is heard faintly next
+  // door too, so a find counts only if the channels either side are quieter. They are looked at only
+  // when there is a find, as each look takes several milliseconds.
+  PreambleResult found[Z::PER_TUNE + 2];
+  bool looked[Z::PER_TUNE + 2] = {};
+  auto look = [&](int k) {   // k from -1 to PER_TUNE
+    const int i = t * Z::PER_TUNE + k;
+    if (!looked[k + 1])
+      found[k + 1] = i < 0 || i >= Z::CHANNELS ? PreambleResult{0, 0, 0, false}
+                                                : findPreamble(samples, ffts * SPECTRUM_BINS, Z::channelMhz(i) - tuned);
+    looked[k + 1] = true;
+    return found[k + 1];
+  };
+  for (int k = 0; k < Z::PER_TUNE; k++)
+    if (look(k).found && found[k + 1].power >= look(k - 1).power && found[k + 1].power >= look(k + 1).power)
+      zigbee.heard(t * Z::PER_TUNE + k, esp_timer_get_time() / 1000);
+  if (++snapshots % 16 == 0) drawZigbee();
 }
 
 // One snapshot of the DECT band: each channel's power in each 12.8 us FFT, as a burst may fill
@@ -320,6 +411,9 @@ static void command(const char *line) {
   } else if (!strcmp(line, "dect")) {
     if (dectOn) stopScan();
     else startDect();
+  } else if (!strcmp(line, "zigbee")) {
+    if (zigbeeOn) stopScan();
+    else startZigbee();
   }
   else if (!strcmp(line, "gain auto")) setGain(-1);
   else if (!strncmp(line, "gain ", 5)) setGain(atoi(line + 5));
@@ -382,10 +476,10 @@ extern "C" void app_main() {
     auto touch = M5.Touch.getDetail();
     if (touch.wasPressed()) {
       onTrace = false;
-      if (dectOn) {
-        const int i = screenDectAt(touch.x, touch.y);
+      if (dectOn || zigbeeOn) {
+        const int i = screenDectAt(touch.x, touch.y);   // the same two buttons on both
         if (i == SCAN_BACK) stopScan();
-        else if (i == SCAN_RESTART) startDect();
+        else if (i == SCAN_RESTART) dectOn ? startDect() : startZigbee();
       } else if (scanning) {
         const int i = screenScanAt(touch.x, touch.y);
         const Found *list;
@@ -399,6 +493,7 @@ extern "C" void app_main() {
         if (i == PRESET_CITY) nextCity(), showPresets(true);   // stays on the page
         else if (i == PRESET_SCAN) startScan();
         else if (i == PRESET_DECT) startDect();
+        else if (i == PRESET_ZIGBEE) startZigbee();
         else {
           if (i >= 0) tune(PRESETS[i].mhz);
           showPresets(false);              // a tap anywhere else goes back
@@ -416,9 +511,10 @@ extern "C" void app_main() {
       tapTrace(touch.x, touch.getClickCount() >= 2);
     }
     readSerial();
-    if (scanning || dectOn) {
+    if (scanning || dectOn || zigbeeOn) {
       if (scanning) scanOnce();
-      else dectOnce();
+      else if (dectOn) dectOnce();
+      else zigbeeOnce();
       vTaskDelay(1);
       continue;
     }

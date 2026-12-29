@@ -1,6 +1,7 @@
 #include "screen.h"
 #include <algorithm>
 #include "dect.h"
+#include "zigbee.h"
 #include "scan.h"
 #include <cmath>
 #include <cstdio>
@@ -171,13 +172,20 @@ void screenDrawPresets(LovyanGFX &g, const Preset *presets, int count, unsigned 
   g.setFont(&fonts::Font2);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
   g.drawString("cordless phones", 60, y + LIST_ROW / 2 - 1);
+  g.fillRoundRect(LIST_COLUMN + 2, y, LIST_COLUMN - 4, LIST_ROW - 3, 4, TFT_NAVY);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.drawString("Zigbee", LIST_COLUMN + 8, y + LIST_ROW / 2 - 1);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.drawString("and Thread", LIST_COLUMN + 74, y + LIST_ROW / 2 - 1);
 }
 
 int screenPresetAt(int x, int y, int count) {
   if (y < LIST_Y || x < 0 || x >= SCREEN_W) return PRESET_NONE;
   const int row = (y - LIST_Y) / LIST_ROW;
   if (row == (count + 1) / 2) return x < LIST_COLUMN ? PRESET_CITY : PRESET_SCAN;
-  if (row == (count + 1) / 2 + 1) return x < LIST_COLUMN ? PRESET_DECT : PRESET_NONE;
+  if (row == (count + 1) / 2 + 1) return x < LIST_COLUMN ? PRESET_DECT : PRESET_ZIGBEE;
   int i = row * 2 + x / LIST_COLUMN;
   return i < count ? i : PRESET_NONE;
 }
@@ -319,4 +327,62 @@ void screenDrawDect(LovyanGFX &g, const DectActivity &d, uint32_t now) {
 int screenDectAt(int x, int y) {
   if (x < 0 || x >= SCREEN_W || y < BUTTON_Y) return SCAN_NONE;
   return x < SCAN_BUTTON_W ? SCAN_BACK : SCAN_RESTART;
+}
+
+// ---- the Zigbee page ------------------------------------------------------------------------
+static const int ZB_TOP = TOP_H + 20, ZB_BOTTOM = BUTTON_Y - 44, ZB_COLUMN = SCREEN_W / ZigbeeActivity::CHANNELS;
+
+void screenDrawZigbee(LovyanGFX &g, const ZigbeeActivity &z, uint32_t now) {
+  char t[48];
+  g.fillScreen(TFT_BLACK);
+  g.fillRect(0, 0, SCREEN_W, TOP_H, TFT_NAVY);
+  g.setTextColor(TFT_WHITE, TFT_NAVY);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(middle_left);
+  g.drawString("Zigbee", 6, TOP_H / 2);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
+  g.drawString("channels 11-26, 2405-2480 MHz", 72, TOP_H / 2);
+  int heard = 0, len = snprintf(t, sizeof t, "Zigbee on");
+  for (int i = 0; i < ZigbeeActivity::CHANNELS && len < (int)sizeof t - 6; i++)
+    if (z.heardLately(i, now)) len += snprintf(t + len, sizeof t - len, "%s %d", heard++ ? "," : "", i + ZigbeeActivity::FIRST);
+  if (!heard) snprintf(t, sizeof t, z.learning() ? "Learning the band..." : "No Zigbee heard yet");
+  g.setFont(&fonts::Font2);
+  g.setTextColor(heard ? lgfx::color565(94, 201, 98) : TFT_WHITE, TFT_BLACK);
+  g.setTextDatum(middle_left);
+  g.drawString(t, 4, TOP_H + 10);
+
+  // The scale: at least 5%, so a quiet band doesn't blow noise up into tall bars.
+  float most = 0.05f;
+  for (int i = 0; i < ZigbeeActivity::CHANNELS; i++) most = std::max(most, z.busy(i) * 1.1f);
+  const uint16_t grid = lgfx::color565(40, 44, 60), bar = lgfx::color565(110, 120, 150),
+                 lit = lgfx::color565(94, 201, 98);
+  g.setFont(&fonts::Font0);
+  g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  g.setTextDatum(bottom_right);
+  snprintf(t, sizeof t, "top %.0f%%", most * 100);
+  g.drawString(t, SCREEN_W - 4, ZB_TOP - 3);
+  g.drawFastHLine(0, ZB_TOP, SCREEN_W, grid);
+  g.drawFastHLine(0, (ZB_TOP + ZB_BOTTOM) / 2, SCREEN_W, grid);
+  g.drawFastHLine(0, ZB_BOTTOM, SCREEN_W, grid);
+
+  for (int i = 0; i < ZigbeeActivity::CHANNELS; i++) {
+    const int x = i * ZB_COLUMN, h = (int)(std::clamp(z.busy(i) / most, 0.0f, 1.0f) * (ZB_BOTTOM - ZB_TOP));
+    const bool live = z.heardLately(i, now);
+    if (h) g.fillRect(x + 3, ZB_BOTTOM - h, ZB_COLUMN - 6, h, live ? lit : bar);
+    else if (live) g.fillRect(x + 3, ZB_BOTTOM - 2, ZB_COLUMN - 6, 2, lit);
+    // Wi-Fi over the channel: a strip under it, brighter the more often.
+    const float w = std::clamp(z.wifi(i) / 0.5f, 0.0f, 1.0f);
+    if (w > 0.05f) g.fillRect(x + 1, ZB_BOTTOM + 3, ZB_COLUMN - 2, 5, lgfx::color565(60 + 190 * w, 40 + 100 * w, 20));
+    g.setFont(&fonts::Font2);
+    g.setTextDatum(top_center);
+    g.setTextColor(live ? lit : TFT_LIGHTGREY, TFT_BLACK);
+    snprintf(t, sizeof t, "%d", i + ZigbeeActivity::FIRST);
+    g.drawString(t, x + ZB_COLUMN / 2, ZB_BOTTOM + 10);
+  }
+  g.setFont(&fonts::Font0);
+  g.setTextDatum(bottom_left);
+  g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  g.drawString("Bar: bursts  Green: Zigbee heard  Orange: Wi-Fi", 4, BUTTON_Y - 3);
+  drawBackAndRestart(g);
 }

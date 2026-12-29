@@ -1,12 +1,12 @@
 # ESP32 Spectrum
 
-A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from about
-1.8 to 2.7 GHz, with a trace and a scrolling waterfall. It zooms in to 3 MHz, hides the board's
-own noise, says what a peak probably is when you tap it, can scan the whole range, and shows which DECT
-cordless phone channels are in use. No browser or computer needed. It
-only receives and shows how strong signals are.
+A live radio spectrum on an M5Stack CoreS3: 24 MHz at a time, anywhere from about 1.8 to 2.7 GHz,
+with a trace and a scrolling waterfall. It zooms in to 3 MHz, hides the board's own noise, says what
+a peak probably is when you tap it, can scan the whole range, and shows which DECT cordless phone
+channels are in use and which Zigbee channels are busy. No browser or computer needed. It only
+receives and shows how strong signals are.
 
-![Band 3 towers, Wi-Fi, a named peak, a 3 MHz zoom, a scan of the whole range and the presets](docs/spectrum.png)
+![Band 3 towers, Wi-Fi, a named peak, a 3 MHz zoom, Bluetooth with Hold on, a scan of the whole range, the DECT and Zigbee pages, and the presets](docs/spectrum.png)
 
 ## How it works
 
@@ -42,6 +42,16 @@ only receives and shows how strong signals are.
   that lifts several channels at once is not a burst and is ignored. It shows channels in use, not
   how many bases or phones there are: one base with a call on can use two channels, and nothing is
   decoded.
+- **Zigbee.** Zigbee, Thread and Matter use 16 channels, 11 to 26, from 2405 to 2480 MHz, 5 MHz
+  apart. The page goes through them in four tunings of four channels. A bar shows how often a
+  channel has a narrow burst, with its middle up and the gaps either side not. Wi-Fi lifts the gaps
+  too, so it is shown apart, in orange under the channels it covers. Bluetooth also makes narrow
+  bursts: its adverts on 2402, 2426 and 2480 MHz lift channels 11, 15 and 26. So a channel only
+  turns green, as Zigbee, when the start of an 802.15.4 packet is found on it. Every packet starts
+  with the same 16 µs symbol sent 8 times, so the page looks for a channel that repeats itself every
+  16 µs but not every 8 µs, which Bluetooth, Wi-Fi and steady carriers don't. Nothing after that is
+  read. Only packets that start during a snapshot are caught, so a quiet network can take minutes to
+  turn green, and it stays green for 10 minutes.
 
 ## Using it
 
@@ -56,9 +66,9 @@ only receives and shows how strong signals are.
 | Clean | Switches to Raw, which shows the board's noise lines |
 
 Presets: 1845 and 1860 (band 3 mobile), 2140 (band 1), 2437 (Wi-Fi channel 6), 2450 (microwave
-ovens), 2480 (Bluetooth), 2625 (a try for Starlink) and 2660 (band 7). Under them is the city,
-for naming towers (tap it for the next one), Scan, and DECT. It starts at Sydney/Melbourne, as Tower Compare does,
-and the others are Brisbane, Perth/Adelaide, Canberra, Darwin and Hobart.
+ovens), 2480 (Bluetooth), 2625 (a try for Starlink) and 2660 (band 7). Under them is the city, for
+naming towers (tap it for the next one), Scan, DECT and Zigbee. It starts at Sydney/Melbourne, as
+Tower Compare does, and the others are Brisbane, Perth/Adelaide, Canberra, Darwin and Hobart.
 
 ## Run it
 
@@ -69,8 +79,8 @@ pio run -t upload
 ```
 
 Over serial, `tune 2450`, `zoom 1872` (in, there), `out`, `up`, `down`, `name 1870` (as a tap
-there), `raw`, `city`, `hold`, `presets`, `scan`, `dect`, `gain 40` or `gain auto`, and `log` do what they
-say, and `shot` sends the screen to `tools/screenshot.py`.
+there), `raw`, `city`, `hold`, `presets`, `scan`, `dect`, `zigbee`, `gain 40` or `gain auto`, and
+`log` do what they say, and `shot` sends the screen to `tools/screenshot.py`.
 
 The tests in `test/` run on a computer. The command for each is at the top of the file.
 
