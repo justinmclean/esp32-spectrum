@@ -22,7 +22,6 @@ only receives and shows how strong signals are.
   bursts such as Bluetooth come and go. Hold keeps the peaks.
 - **Zoom.** 24, 12, 6 or 3 MHz across the screen. Zoomed in, the FFTs are longer (1024 or 2048
   points, about 20 kHz a step at 2048), so there is more real detail, not just a bigger picture.
-  At 6 and 3 MHz it tunes 5 MHz to one side, to keep the receiver's own spike out of the view.
 - **The board's noise.** The board makes thin lines that never change, mostly at multiples of 40
   MHz (its crystal) and 48 MHz (probably its USB clock). It learns them over a few seconds and
   takes them out of the picture, leaving a small orange tick at the top where each one was. Raw
