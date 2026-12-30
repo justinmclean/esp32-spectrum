@@ -12,7 +12,18 @@ void ZigbeeActivity::begin() {
   std::fill(wifi_, wifi_ + CHANNELS, 0.0f);
   std::fill(looks_, looks_ + CHANNELS, 0);
   std::fill(heardCount_, heardCount_ + CHANNELS, 0);
+  std::fill(finds_, finds_ + CHANNELS, 0);
+  std::fill(best_, best_ + CHANNELS, 0.0f);
   std::fill(lastHeard_, lastHeard_ + CHANNELS, 0u);
+}
+
+void ZigbeeActivity::heard(int i, uint32_t now, float score) {
+  if (!now) now = 1;   // 0 means never
+  if (!heardLately(i, now)) finds_[i] = 0, best_[i] = 0;   // green again after going out: start afresh
+  lastHeard_[i] = now;
+  heardCount_[i]++;
+  finds_[i]++;
+  best_[i] = score > best_[i] ? score : best_[i];
 }
 
 bool ZigbeeActivity::learning() const {

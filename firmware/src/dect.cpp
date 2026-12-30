@@ -13,6 +13,8 @@ void DectActivity::begin() {
   std::fill(noise_, noise_ + CHANNELS, 0.0f);
   std::fill(strength_, strength_ + CHANNELS, 0.0f);
   std::fill(seen_, seen_ + CHANNELS, 0u);
+  for (auto &t : times_) std::fill(t, t + MOST_BURSTS, 0u);
+  std::fill(next_, next_ + CHANNELS, 0);
   snapshots_ = 0;
 }
 
@@ -66,11 +68,19 @@ void DectActivity::add(const float *db, int ffts, uint32_t now) {
       // The strongest lately: it eases down 1 dB a burst, so one loud burst doesn't stay for ever.
       strength_[ch] = inUse(ch, now) ? std::max(high - n, strength_[ch] - 1) : high - n;
       seen_[ch] = now;
+      times_[ch][next_[ch]] = now;
+      next_[ch] = (next_[ch] + 1) % MOST_BURSTS;
     }
   }
 }
 
 bool DectActivity::inUse(int ch, uint32_t now) const { return seen_[ch] && now - seen_[ch] < RECENT_MS; }
+
+int DectActivity::bursts(int ch, uint32_t now) const {
+  int n = 0;
+  for (uint32_t t : times_[ch]) n += t && now - t < RECENT_MS;
+  return n;
+}
 
 int DectActivity::channelsInUse(uint32_t now) const {
   int n = 0;

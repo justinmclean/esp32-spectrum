@@ -24,12 +24,18 @@ class DectActivity {
   int channelsInUse(uint32_t nowMs) const;
   float strength(int ch) const { return strength_[ch]; }   // dB above the noise, of recent bursts
   uint32_t lastSeen(int ch) const { return seen_[ch]; }    // 0 if never
+  // Snapshots with a burst on this channel in the last RECENT_MS: one stray hit and a base heard
+  // steadily both make a channel in use, and this tells them apart.
+  int bursts(int ch, uint32_t nowMs) const;
 
   static const int LEARN = 20, RECENT_MS = 5000;
+  static const int MOST_BURSTS = 80;   // more than the snapshots in RECENT_MS, about 13 a second
   static constexpr float BURST_DB = 10;
 
  private:
   float noise_[CHANNELS], strength_[CHANNELS];
   uint32_t seen_[CHANNELS];
+  uint32_t times_[CHANNELS][MOST_BURSTS];   // when bursts were seen, a ring, newest at next_ - 1
+  int next_[CHANNELS];
   int snapshots_;
 };

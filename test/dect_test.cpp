@@ -60,6 +60,10 @@ int main() {
   printf("one base: %d in use, channel 3 at %.1f dB\n", d.channelsInUse((uint32_t)t), d.strength(3));
   assert(d.channelsInUse((uint32_t)t) == 1 && d.inUse(3, (uint32_t)t));
   assert(d.strength(3) > 20 && d.strength(3) < 30);
+  // A steady base is caught by several snapshots in 5 s, about one in 13.
+  printf("one base: %d bursts in the last 5 s\n", d.bursts(3, (uint32_t)t));
+  assert(d.bursts(3, (uint32_t)t) >= 2);
+  for (int ch = 0; ch < DectActivity::CHANNELS; ch++) if (ch != 3) assert(d.bursts(ch, (uint32_t)t) == 0);
 
   // A call on another base: down and up slots 5 ms apart on channel 7, weaker.
   Burst call[] = {{3, 1.2, 25}, {7, 2.5, 15}, {7, 7.5, 15}};
@@ -89,6 +93,22 @@ int main() {
     wideFrom = -1;
     printf("with something wide: %d in use\n", w.channelsInUse((uint32_t)t));
     assert(w.channelsInUse((uint32_t)t) == 1 && w.inUse(3, (uint32_t)t));
+  }
+
+  // One stray burst makes a channel in use for 5 s, but its count says it was one.
+  {
+    DectActivity s;
+    s.begin();
+    t = 0;
+    for (; t < 3000; t += 77) { snap(t, nullptr, 0); s.add(db, FFTS, (uint32_t)t); }
+    Burst once[] = {{5, fmod(t, 10), 25}};   // lined up with this snapshot
+    snap(t, once, 1);
+    s.add(db, FFTS, (uint32_t)t);
+    for (double end = t + 2000; t < end;) { t += 77; snap(t, nullptr, 0); s.add(db, FFTS, (uint32_t)t); }
+    printf("one stray burst: in use %d, %d burst\n", s.inUse(5, (uint32_t)t), s.bursts(5, (uint32_t)t));
+    assert(s.inUse(5, (uint32_t)t) && s.bursts(5, (uint32_t)t) == 1);
+    t += 4000;
+    assert(!s.inUse(5, (uint32_t)t) && s.bursts(5, (uint32_t)t) == 0);
   }
 
   // Nothing is invented over a long quiet spell.

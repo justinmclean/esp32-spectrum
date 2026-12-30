@@ -38,7 +38,9 @@ receives and shows how strong signals are.
   a short burst, about 0.37 ms, every 10 ms even when no one is on a call. The page tunes to 1893
   MHz and checks each channel, averaged over 51 µs at a time, right through every snapshot, starting
   each snapshot at a random point in that 10 ms, so a base is caught whichever slot it uses. A
-  channel is in use if a burst stands 10 dB above its noise within the last 5 seconds. Something
+  channel is in use if a burst stands 10 dB above its noise within the last 5 seconds, and its row
+  shows how strong the bursts are and how many snapshots caught one in those 5 seconds, so one stray
+  burst and a base heard steadily don't look the same. Something
   that lifts several channels at once is not a burst and is ignored. It shows channels in use, not
   how many bases or phones there are: one base with a call on can use two channels, and nothing is
   decoded.
@@ -51,7 +53,9 @@ receives and shows how strong signals are.
   with the same 16 µs symbol sent 8 times, so the page looks for a channel that repeats itself every
   16 µs but not every 8 µs, which Bluetooth, Wi-Fi and steady carriers don't. Nothing after that is
   read. Only packets that start during a snapshot are caught, so a quiet network can take minutes to
-  turn green, and it stays green for 10 minutes.
+  turn green, and it stays green for 10 minutes. The line above the bars gives each green channel's
+  number of finds since it turned green and the best match, from 0.9 (the least that counts) to 1,
+  so a channel that is green on one find is easy to spot.
 
 ## Using it
 

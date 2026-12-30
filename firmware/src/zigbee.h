@@ -32,11 +32,15 @@ class ZigbeeActivity {
   float busy(int i) const { return busy_[i]; }   // share of recent snapshots with a narrow burst
   float wifi(int i) const { return wifi_[i]; }   // and with something wide
   int looks(int i) const { return looks_[i]; }
-  // A packet start was found on channel index i.
-  void heard(int i, uint32_t nowMs) { lastHeard_[i] = nowMs ? nowMs : 1, heardCount_[i]++; }
+  // A packet start was found on channel index i, matching itself this well (PreambleResult::repeat).
+  void heard(int i, uint32_t nowMs, float score = 1);
   bool heardLately(int i, uint32_t nowMs) const { return lastHeard_[i] && nowMs - lastHeard_[i] < HEARD_MS; }
   uint32_t lastHeard(int i) const { return lastHeard_[i]; }   // 0 if never
   int heardCount(int i) const { return heardCount_[i]; }
+  // Since the channel last turned green: how many finds, and the best score. A channel stays green
+  // for HEARD_MS after one find, so these say whether that rests on one find or many.
+  int finds(int i) const { return finds_[i]; }
+  float bestScore(int i) const { return best_[i]; }
 
   static const int LEARN = 12;                  // snapshots per tuning before it counts anything
   static constexpr float BURST_DB = 10, GAP_DB = 5;
@@ -45,6 +49,7 @@ class ZigbeeActivity {
 
  private:
   float noise_[CHANNELS][PARTS], busy_[CHANNELS], wifi_[CHANNELS];
-  int looks_[CHANNELS], heardCount_[CHANNELS];
+  int looks_[CHANNELS], heardCount_[CHANNELS], finds_[CHANNELS];
+  float best_[CHANNELS];
   uint32_t lastHeard_[CHANNELS];
 };

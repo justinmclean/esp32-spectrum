@@ -123,5 +123,22 @@ int main() {
   show("Zigbee on 25 and BT", z);
   for (int i = 0; i < Z::CHANNELS; i++) if (i != 14) assert(z.busy(i) < z.busy(14) / 3);
 
+  // Finds and the best score count from when a channel turns green, so one find stands out.
+  {
+    Z h;
+    h.begin();
+    h.heard(4, 1000, 0.95f);
+    assert(h.heardLately(4, 2000) && h.finds(4) == 1 && h.bestScore(4) == 0.95f);
+    h.heard(4, 60000, 0.98f);
+    h.heard(4, 120000, 0.92f);
+    assert(h.finds(4) == 3 && h.bestScore(4) == 0.98f && h.heardCount(4) == 3);
+    const uint32_t later = 120000 + Z::HEARD_MS + 1;   // gone out, then one find
+    assert(!h.heardLately(4, later));
+    h.heard(4, later, 0.91f);
+    assert(h.finds(4) == 1 && h.bestScore(4) == 0.91f && h.heardCount(4) == 4);
+    assert(h.finds(5) == 0 && h.bestScore(5) == 0);
+    printf("finds: reset after going out, best %.2f\n", h.bestScore(4));
+  }
+
   printf("all passed\n");
 }

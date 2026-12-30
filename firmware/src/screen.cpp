@@ -280,7 +280,7 @@ int screenScanAt(int x, int y) {
 
 // ---- the DECT page --------------------------------------------------------------------------
 static const int DECT_Y = TOP_H + 4, DECT_ROW = (BUTTON_Y - DECT_Y - 2) / DectActivity::CHANNELS,
-                 BAR_X = 104, BAR_W = 150;
+                 BAR_X = 104, BAR_W = 110;   // room on the right for "+25 dB, 12x"
 
 void screenDrawDect(LovyanGFX &g, const DectActivity &d, uint32_t now) {
   char t[32];
@@ -314,7 +314,8 @@ void screenDrawDect(LovyanGFX &g, const DectActivity &d, uint32_t now) {
       const int w = (int)(std::clamp(d.strength(ch) / 40, 0.0f, 1.0f) * BAR_W);
       g.fillRect(BAR_X, y + 3, w, DECT_ROW - 6, live ? on : was);
       const uint32_t ago = (now - d.lastSeen(ch)) / 1000;
-      if (live) snprintf(t, sizeof t, "+%.0f dB", d.strength(ch));
+      // In use: how strong, and how many snapshots caught a burst in the last 5 s.
+      if (live) snprintf(t, sizeof t, "+%.0f dB, %dx", d.strength(ch), d.bursts(ch, now));
       else if (ago < 120) snprintf(t, sizeof t, "%u s ago", (unsigned)ago);
       else snprintf(t, sizeof t, "%u min ago", (unsigned)(ago / 60));
       g.setTextDatum(middle_right);
@@ -333,7 +334,7 @@ int screenDectAt(int x, int y) {
 static const int ZB_TOP = TOP_H + 20, ZB_BOTTOM = BUTTON_Y - 44, ZB_COLUMN = SCREEN_W / ZigbeeActivity::CHANNELS;
 
 void screenDrawZigbee(LovyanGFX &g, const ZigbeeActivity &z, uint32_t now) {
-  char t[48];
+  char t[128];
   g.fillScreen(TFT_BLACK);
   g.fillRect(0, 0, SCREEN_W, TOP_H, TFT_NAVY);
   g.setTextColor(TFT_WHITE, TFT_NAVY);
@@ -343,11 +344,21 @@ void screenDrawZigbee(LovyanGFX &g, const ZigbeeActivity &z, uint32_t now) {
   g.setFont(&fonts::Font2);
   g.setTextColor(TFT_LIGHTGREY, TFT_NAVY);
   g.drawString("channels 11-26, 2405-2480 MHz", 72, TOP_H / 2);
-  int heard = 0, len = snprintf(t, sizeof t, "Zigbee on");
-  for (int i = 0; i < ZigbeeActivity::CHANNELS && len < (int)sizeof t - 6; i++)
-    if (z.heardLately(i, now)) len += snprintf(t + len, sizeof t - len, "%s %d", heard++ ? "," : "", i + ZigbeeActivity::FIRST);
-  if (!heard) snprintf(t, sizeof t, z.learning() ? "Learning the band..." : "No Zigbee heard yet");
+  // Each green channel with how many finds since it turned green and the best score, as one find
+  // keeps it green for 10 minutes. Just the channels if that doesn't fit.
   g.setFont(&fonts::Font2);
+  int heard = 0;
+  for (int detail = 1; detail >= 0; detail--) {
+    int len = snprintf(t, sizeof t, "Zigbee on");
+    heard = 0;
+    for (int i = 0; i < ZigbeeActivity::CHANNELS && len < (int)sizeof t - 24; i++) {
+      if (!z.heardLately(i, now)) continue;
+      len += snprintf(t + len, sizeof t - len, "%s %d", heard++ ? "," : "", i + ZigbeeActivity::FIRST);
+      if (detail) len += snprintf(t + len, sizeof t - len, " (%dx, best %.2f)", z.finds(i), z.bestScore(i));
+    }
+    if (g.textWidth(t) <= SCREEN_W - 8) break;
+  }
+  if (!heard) snprintf(t, sizeof t, z.learning() ? "Learning the band..." : "No Zigbee heard yet");
   g.setTextColor(heard ? lgfx::color565(94, 201, 98) : TFT_WHITE, TFT_BLACK);
   g.setTextDatum(middle_left);
   g.drawString(t, 4, TOP_H + 10);

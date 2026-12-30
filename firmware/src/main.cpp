@@ -323,7 +323,7 @@ static void zigbeeOnce() {
   };
   for (int k = 0; k < Z::PER_TUNE; k++)
     if (look(k).found && found[k + 1].power >= look(k - 1).power && found[k + 1].power >= look(k + 1).power)
-      zigbee.heard(t * Z::PER_TUNE + k, esp_timer_get_time() / 1000);
+      zigbee.heard(t * Z::PER_TUNE + k, esp_timer_get_time() / 1000, found[k + 1].repeat);
   if (++snapshots % 16 == 0) drawZigbee();
 }
 
