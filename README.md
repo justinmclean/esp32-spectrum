@@ -13,9 +13,9 @@ receives and shows how strong signals are.
 - **The radio.** It puts the ESP32-S3's own Wi-Fi receiver to work as a general one, using the
   method from [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) at commit `3ab3b65`. Each
   snapshot is 0.4 ms at 40 million samples a second.
-- **The picture.** Snapshot, FFTs, draw, repeat, about 12 to 13 times a second. The screen stays idle
-  during a snapshot. The gain is fixed. Heights are relative to the noise, and a grid line is
-  10 dB: the levels are not calibrated. It listens about half a percent of the time, so short
+- **The picture.** Snapshot, FFTs, draw, repeat, about 19 times a second at 24 MHz. The screen stays
+  idle during a snapshot, and only the rows that changed are sent to it. The gain is fixed. Heights are relative to the noise, and a grid line is
+  10 dB: the levels are not calibrated. It listens under 1% of the time, so short
   bursts such as Bluetooth come and go. Hold keeps the peaks.
 - **Zoom.** 24, 12, 6 or 3 MHz across the screen. Zoomed in, the FFTs are longer (1024 or 2048
   points, about 20 kHz a step at 2048), so there is more real detail, not just a bigger picture.

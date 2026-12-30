@@ -2,7 +2,8 @@
 // from about 1.8 to 2.7 GHz, as a trace and a scrolling waterfall, zooming in to 3 MHz. Receive only.
 //
 // Each update is a snapshot: capture 0.4 ms at 40 MS/s, stop, average the FFTs, draw, repeat.
-// The screen is idle while the radio listens, as its SPI traffic is loud. Nothing is decoded.
+// The screen is idle while the radio listens, as its SPI traffic is loud. The changed rows are sent
+// from the other core, overlapping the FFTs, after the next capture. Nothing is decoded.
 // The board's own noise lines are learned and taken out, and a tap on a peak says what it
 // probably is.
 //
@@ -42,6 +43,85 @@ static const unsigned GAIN = 70;           // fixed, so the labeller's idea of a
 static const char *TAG = "spectrum";
 
 static M5Canvas canvas(&M5.Display), page(&M5.Display), fall;   // the spectrum, the presets, the waterfall
+
+// A checksum of each band of rows the display shows, so pushCanvas() sends only the bands that
+// changed: most updates change the trace and nothing else.
+static const int BAND = 8;   // rows
+static uint32_t bandSum[SCREEN_H / BAND];
+static bool shownValid;
+static volatile bool sending;
+
+static uint32_t sumOf(const uint32_t *p) {
+  uint32_t a = 0, b = 0;
+  for (int i = 0; i < BAND * SCREEN_W / 2; i += 2) {
+    a += p[i] ^ (a >> 7);
+    b += p[i + 1] ^ (b << 3);
+  }
+  return a * 31 + b;
+}
+
+// The changed rows go to the display from a task on the other core, started just after the next
+// capture: the radio still listens with the display quiet, and the 20 ms send overlaps the FFTs.
+// It sends straight from the canvas, so nothing draws on the canvas until it has finished.
+struct Rows { int16_t y, h; };
+static Rows toSend[SCREEN_H / BAND];
+static int nToSend;
+static bool pending;
+static TaskHandle_t sender, waiting;
+
+static void sendTask(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    M5.Display.startWrite();
+    for (int i = 0; i < nToSend; i++)
+      M5.Display.pushImage(0, toSend[i].y, SCREEN_W, toSend[i].h,
+                           (const lgfx::swap565_t *)canvas.getBuffer() + (size_t)toSend[i].y * SCREEN_W);
+    M5.Display.endWrite();
+    TaskHandle_t w = waiting;
+    waiting = nullptr;
+    sending = false;
+    if (w) xTaskNotifyGive(w);
+  }
+}
+
+// Wait until the display is quiet: before a capture, and before anything else draws to it.
+static void waitPush() {
+  if (!sender) {
+    M5.Display.waitDisplay();
+    return;
+  }
+  while (sending) {
+    waiting = xTaskGetCurrentTaskHandle();
+    if (sending) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+  }
+}
+
+// Called just after each capture: sends what pushCanvas() left.
+static void startPush() {
+  if (!pending) return;
+  pending = false;
+  sending = true;
+  xTaskNotifyGive(sender);
+}
+
+static void pushCanvas() {
+  if (!sender) {
+    canvas.pushSprite(0, 0);
+    return;
+  }
+  waitPush();
+  const uint32_t *now = (const uint32_t *)canvas.getBuffer();
+  nToSend = 0;
+  for (int y = 0, k = 0; y < SCREEN_H; y += BAND, k++) {
+    const uint32_t sum = sumOf(now + (size_t)y * SCREEN_W / 2);
+    if (shownValid && sum == bandSum[k]) continue;
+    bandSum[k] = sum;
+    if (nToSend && toSend[nToSend - 1].y + toSend[nToSend - 1].h == y) toSend[nToSend - 1].h += BAND;
+    else toSend[nToSend++] = {(int16_t)y, (int16_t)BAND};
+  }
+  shownValid = true;
+  pending = nToSend > 0;
+}
 static ZoomView zoom;
 static NoiseLines lines;
 static PeakLabeller *labeller;             // about 10 KB, in PSRAM
@@ -112,7 +192,10 @@ static void showPresets(bool on) {
   listing = on;
   if (!on) return;
   screenDrawPresets(page, PRESETS, PRESET_COUNT, zoom.span() >= VIEW_MHZ ? tuned : 0, phoneCityName(city));
+  waitPush();
+  pending = false;
   page.pushSprite(0, 0);
+  shownValid = false;
 }
 
 static void nextCity() {
@@ -122,8 +205,9 @@ static void nextCity() {
 }
 
 static void drawScan() {
+  waitPush();
   screenDrawScan(canvas, scanner, phoneCityName(city));
-  canvas.pushSprite(0, 0);
+  pushCanvas();
 }
 
 static void startScan() {
@@ -141,8 +225,9 @@ static void stopScan(unsigned mhz = 0) {
 }
 
 static void drawDect() {
+  waitPush();
   screenDrawDect(canvas, dect, esp_timer_get_time() / 1000);
-  canvas.pushSprite(0, 0);
+  pushCanvas();
 }
 
 static void startDect() {
@@ -153,8 +238,9 @@ static void startDect() {
 }
 
 static void drawZigbee() {
+  waitPush();
   screenDrawZigbee(canvas, zigbee, esp_timer_get_time() / 1000);
-  canvas.pushSprite(0, 0);
+  pushCanvas();
 }
 
 static void startZigbee() {
@@ -201,9 +287,10 @@ static void zigbeeOnce() {
     // The shared gaps: the gap below channel k + 1 is the gap above channel k.
     for (int k = 0; k + 1 < Z::PER_TUNE; k++) counts[(k + 1) * Z::PARTS + Z::BELOW] = counts[k * Z::PARTS + Z::ABOVE];
   }
-  M5.Display.waitDisplay();
+  waitPush();
   const int ffts = RECEIVER_MAX_SAMPLES / SPECTRUM_BINS;
   const uint32_t *samples = receiver_capture(ffts * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  startPush();
   if (!samples) return;
   if (fresh) {
     fresh = false;
@@ -250,13 +337,14 @@ static void dectOnce() {
     tuned = DectActivity::TUNE_MHZ;
     restart = fresh = true;
   }
-  M5.Display.waitDisplay();
+  waitPush();
   // Left to itself the loop comes round every 40 ms exactly, so it would only ever look at the same
   // few moments of DECT's 10 ms frame, and miss a base that sends at any other. A random wait spreads
   // the snapshots over the whole frame.
   ets_delay_us(esp_random() % 10000);
   const int ffts = RECEIVER_MAX_SAMPLES / SPECTRUM_BINS;
   const uint32_t *samples = receiver_capture(ffts * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  startPush();
   if (!samples) return;
   if (fresh) {
     fresh = false;
@@ -292,8 +380,9 @@ static void scanOnce() {
     tuned = scanner.tuneMhz();
     restart = fresh = true;
   }
-  M5.Display.waitDisplay();
+  waitPush();
   const uint32_t *samples = receiver_capture(SCAN_FFTS * SPECTRUM_BINS, RECEIVER_40_MSPS);
+  startPush();
   if (!samples) return;
   if (fresh) {
     fresh = false;
@@ -333,9 +422,10 @@ static void press(Button b) {
 static int listen(float *floorDb) {
   static uint32_t power[SPECTRUM_MAX_BINS];
   static float mean[SPECTRUM_MAX_BINS], db[SPECTRUM_MAX_BINS], cleaned[SPECTRUM_MAX_BINS], column[TRACE_POINTS];
-  M5.Display.waitDisplay();
+  waitPush();
   const int ffts = RECEIVER_MAX_SAMPLES / bins;
   const uint32_t *samples = receiver_capture(ffts * bins, RECEIVER_40_MSPS);
+  startPush();
   if (!samples) return -1;
   lastGain = samples[0] >> 20 & 0xff;
   if (fresh) {
@@ -365,12 +455,13 @@ static int listen(float *floorDb) {
 }
 
 static void draw() {
+  waitPush();
   screenDraw(canvas, {zoom.middle(), zoom.span(), zoom.span() >= VIEW_MHZ ? presetName(tuned) : "", level,
                       hold ? peak : nullptr, raw});
   fall.pushSprite(&canvas, 0, FALL_Y);
   if (!raw) drawLineTicks(canvas, lines, zoom.left(), zoom.right(), TRACE_Y);
   if (naming) drawLabel(canvas, *labeller, FALL_Y);
-  canvas.pushSprite(0, 0);
+  pushCanvas();
 }
 
 // ---- serial --------------------------------------------------------------------------------
@@ -457,6 +548,7 @@ extern "C" void app_main() {
     c->setColorDepth(16);
     if (!c->createSprite(SCREEN_W, c == &fall ? FALL_H : SCREEN_H)) fail("No memory for the screen");
   }
+  xTaskCreatePinnedToCore(sendTask, "send", 4096, nullptr, 5, &sender, 1);
   void *room = heap_caps_malloc(sizeof(PeakLabeller), MALLOC_CAP_SPIRAM);
   if (!room) fail("No memory for naming peaks");
   labeller = new (room) PeakLabeller;
